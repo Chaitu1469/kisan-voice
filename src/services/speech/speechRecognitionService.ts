@@ -43,6 +43,7 @@ export class SpeechRecognitionService {
   private recognition: WebkitSpeechRecognition | null = null;
   private isSessionActive: boolean = false;
   private isPaused: boolean = false;
+  private isRunning: boolean = false;
   private currentLanguage: LanguageCode = 'te';
   private silenceTimer: number | null = null;
   private accumulatedFinalTranscript: string = '';
@@ -87,7 +88,7 @@ export class SpeechRecognitionService {
     this.currentState = state;
     console.log(`[SpeechRecognition] State transition: ${prevState} -> ${state} (Session #${this.currentSessionId}, isPaused: ${this.isPaused})`);
 
-    if (state === 'LISTENING') {
+    if (state === 'LISTENING' || state === 'WAITING_FOR_CONFIRMATION') {
       this.isPaused = false;
     } else if (state === 'PROCESSING' || state === 'SPEAKING' || state === 'IDLE' || state === 'ERROR') {
       this.pauseRecognition(`state_${state.toLowerCase()}`);
@@ -143,6 +144,7 @@ export class SpeechRecognitionService {
     this.recognition.maxAlternatives = 1;
 
     this.recognition.onstart = () => {
+      this.isRunning = true;
       this.isRestarting = false;
       console.log(`[SpeechRecognition] onstart fired: session #${this.currentSessionId}, state: ${this.currentState}, isPaused: ${this.isPaused}`);
 
@@ -152,6 +154,7 @@ export class SpeechRecognitionService {
         try {
           this.recognition?.abort();
         } catch (e) {}
+        this.isRunning = false;
         return;
       }
 
@@ -217,10 +220,12 @@ export class SpeechRecognitionService {
     };
 
     this.recognition.onend = () => {
+      this.isRunning = false;
       console.log(`[SpeechRecognition] onend fired (Session #${this.currentSessionId}, isSessionActive: ${this.isSessionActive}, isPaused: ${this.isPaused}, state: ${this.currentState})`);
 
-      // STRICT GUARD: Do NOT auto-restart if paused, if session is inactive, or if NOT in LISTENING state!
-      if (!this.isSessionActive || this.isPaused || this.currentState !== 'LISTENING') {
+      // STRICT GUARD: Do NOT auto-restart if paused, if session is inactive, or if NOT in LISTENING/WAITING_FOR_CONFIRMATION state!
+      const canListen = this.currentState === 'LISTENING' || this.currentState === 'WAITING_FOR_CONFIRMATION';
+      if (!this.isSessionActive || this.isPaused || !canListen) {
         console.log(`[SpeechRecognition] onend: Skipped restart because state is [${this.currentState}], isPaused: ${this.isPaused}.`);
         if (this.onStateChange) this.onStateChange('idle');
         return;
@@ -230,18 +235,13 @@ export class SpeechRecognitionService {
       if (!this.isRestarting) {
         this.isRestarting = true;
         setTimeout(() => {
-          if (this.isSessionActive && !this.isPaused && this.currentState === 'LISTENING' && this.recognition) {
-            try {
-              this.recognition.start();
-              console.log(`[SpeechRecognition] Auto-restarted listening for turn (Session #${this.currentSessionId})`);
-            } catch (e) {
-              console.log('[SpeechRecognition] Recognition restart notice:', e);
-              this.isRestarting = false;
-            }
+          const stillCanListen = this.currentState === 'LISTENING' || this.currentState === 'WAITING_FOR_CONFIRMATION';
+          if (this.isSessionActive && !this.isPaused && stillCanListen) {
+            this.safeStartRecognition();
           } else {
             this.isRestarting = false;
           }
-        }, 150);
+        }, 120);
       }
     };
   }
@@ -278,8 +278,9 @@ export class SpeechRecognitionService {
 
     if (fullText.length === 0) return;
 
-    // 1. REJECT if not in active LISTENING state or paused
-    if (!this.isSessionActive || this.isPaused || this.currentState !== 'LISTENING') {
+    // 1. REJECT if not in active LISTENING or WAITING_FOR_CONFIRMATION state or paused
+    const canAcceptTurn = this.currentState === 'LISTENING' || this.currentState === 'WAITING_FOR_CONFIRMATION';
+    if (!this.isSessionActive || this.isPaused || !canAcceptTurn) {
       console.warn(`[SpeechRecognition] finalizeTurn REJECTED transcript "${fullText}" because state is [${this.currentState}], isPaused: ${this.isPaused}`);
       return;
     }
@@ -361,6 +362,8 @@ export class SpeechRecognitionService {
   public pauseRecognition(reason: string = 'half_duplex_pause'): void {
     console.log(`[SpeechRecognition] Pausing recognition (Session #${this.currentSessionId}, Reason: ${reason})`);
     this.isPaused = true;
+    this.isRunning = false;
+    this.isRestarting = false;
     this.clearSilenceTimer();
     this.accumulatedFinalTranscript = '';
     this.currentInterimTranscript = '';
@@ -373,6 +376,39 @@ export class SpeechRecognitionService {
         try {
           this.recognition.stop();
         } catch (err) {}
+      }
+    }
+  }
+
+  private safeStartRecognition(attempt = 1): void {
+    if (!this.recognition || !this.isSessionActive || this.isPaused || this.currentState !== 'LISTENING') {
+      this.isRestarting = false;
+      return;
+    }
+
+    try {
+      this.recognition.start();
+      this.isRunning = true;
+      this.isRestarting = false;
+      console.log(`[SpeechRecognition] Recognition session #${this.currentSessionId} started (attempt ${attempt}).`);
+    } catch (e: any) {
+      const errStr = e?.message || String(e);
+      console.log(`[SpeechRecognition] start attempt ${attempt} notice:`, errStr);
+      if (errStr.includes('already started')) {
+        this.isRunning = true;
+        this.isRestarting = false;
+        return;
+      }
+      if (attempt < 4) {
+        setTimeout(() => {
+          if (this.isSessionActive && !this.isPaused && this.currentState === 'LISTENING') {
+            this.safeStartRecognition(attempt + 1);
+          } else {
+            this.isRestarting = false;
+          }
+        }, 150 * attempt);
+      } else {
+        this.isRestarting = false;
       }
     }
   }
@@ -395,14 +431,7 @@ export class SpeechRecognitionService {
     this.accumulatedFinalTranscript = '';
     this.currentInterimTranscript = '';
 
-    if (this.recognition) {
-      try {
-        this.recognition.start();
-        console.log(`[SpeechRecognition] Fresh recognition session #${this.currentSessionId} started.`);
-      } catch (e) {
-        console.log('[SpeechRecognition] Resume recognition notice:', e);
-      }
-    }
+    this.safeStartRecognition(1);
   }
 
   public stop(): void {

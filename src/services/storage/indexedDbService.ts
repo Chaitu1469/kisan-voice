@@ -11,13 +11,16 @@ import {
   InventoryItem,
   FarmExpense,
   FarmSummary,
-  PlanVsActualEvaluation
+  PlanVsActualEvaluation,
+  HarvestRecord,
+  CropSaleRecord,
+  InventoryTransaction
 } from '../../types';
 import { INITIAL_KNOWLEDGE_PACKS } from '../../data/knowledgePacks';
 import { AGRICULTURAL_KNOWLEDGE } from '../../data/agriculturalKnowledge';
 
 const DB_NAME = 'kisan-voice-offline-db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 function createInMemoryDb(): any {
   const tables: Record<string, Map<string, any>> = {
@@ -31,7 +34,10 @@ function createInMemoryDb(): any {
     purchases: new Map(),
     activities: new Map(),
     inventory: new Map(),
-    expenses: new Map()
+    expenses: new Map(),
+    harvests: new Map(),
+    sales: new Map(),
+    transactions: new Map()
   };
 
   const getStore = (name: string) => {
@@ -157,6 +163,18 @@ export class IndexedDbService {
           const expenseStore = db.createObjectStore('expenses', { keyPath: 'id' });
           expenseStore.createIndex('by_category', 'category');
           expenseStore.createIndex('by_crop', 'crop');
+        }
+        if (!db.objectStoreNames.contains('harvests')) {
+          const harvestStore = db.createObjectStore('harvests', { keyPath: 'id' });
+          harvestStore.createIndex('by_crop', 'crop');
+        }
+        if (!db.objectStoreNames.contains('sales')) {
+          const saleStore = db.createObjectStore('sales', { keyPath: 'id' });
+          saleStore.createIndex('by_crop', 'crop');
+        }
+        if (!db.objectStoreNames.contains('transactions')) {
+          const txStore = db.createObjectStore('transactions', { keyPath: 'id' });
+          txStore.createIndex('by_item', 'itemName');
         }
       }
     });
@@ -632,6 +650,128 @@ export class IndexedDbService {
       upcomingPlannedTasks,
       evaluations
     };
+  }
+
+  // ==========================================
+  // HARVESTS & SALES (PRODUCE & REVENUE)
+  // ==========================================
+
+  public async recordHarvest(harvest: HarvestRecord): Promise<void> {
+    const db = await this.dbPromise;
+    const tx = db.transaction(['harvests', 'inventory'], 'readwrite');
+    await tx.objectStore('harvests').put(harvest);
+
+    // Update produce inventory
+    const invStore = tx.objectStore('inventory');
+    const invKey = `inv-${harvest.crop.toLowerCase().replace(/\s+/g, '-')}-produce-kg`;
+    const existing: InventoryItem | undefined = await invStore.get(invKey);
+    if (existing) {
+      existing.purchasedQuantity += harvest.quantityKg;
+      existing.recordedStock += harvest.quantityKg;
+      existing.lastUpdated = Date.now();
+      await invStore.put(existing);
+    } else {
+      const newInv: InventoryItem = {
+        id: invKey,
+        itemName: `${harvest.crop} Harvested Produce`,
+        category: 'harvesting',
+        unit: 'kg',
+        purchasedQuantity: harvest.quantityKg,
+        usedQuantity: 0,
+        recordedStock: harvest.quantityKg,
+        lastUpdated: Date.now()
+      };
+      await invStore.put(newInv);
+    }
+    await tx.done;
+
+    // Background sync to server if online
+    if (typeof fetch !== 'undefined') {
+      fetch('/api/harvests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(harvest)
+      }).catch(() => {});
+    }
+  }
+
+  public async getHarvests(): Promise<HarvestRecord[]> {
+    const db = await this.dbPromise;
+    const all = (await db.getAll('harvests')) as HarvestRecord[];
+    return all.sort((a, b) => b.timestamp - a.timestamp);
+  }
+
+  public async recordSale(sale: CropSaleRecord): Promise<void> {
+    const db = await this.dbPromise;
+    const tx = db.transaction(['sales', 'inventory'], 'readwrite');
+    await tx.objectStore('sales').put(sale);
+
+    // Deduct sold quantity from produce inventory
+    const invStore = tx.objectStore('inventory');
+    const invKey = `inv-${sale.crop.toLowerCase().replace(/\s+/g, '-')}-produce-kg`;
+    const existing: InventoryItem | undefined = await invStore.get(invKey);
+    if (existing) {
+      existing.usedQuantity += sale.quantityKg;
+      existing.recordedStock = Math.max(0, existing.recordedStock - sale.quantityKg);
+      existing.lastUpdated = Date.now();
+      await invStore.put(existing);
+    }
+    await tx.done;
+
+    // Background sync to server if online
+    if (typeof fetch !== 'undefined') {
+      fetch('/api/sales', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(sale)
+      }).catch(() => {});
+    }
+  }
+
+  public async getSales(): Promise<CropSaleRecord[]> {
+    const db = await this.dbPromise;
+    const all = (await db.getAll('sales')) as CropSaleRecord[];
+    return all.sort((a, b) => b.timestamp - a.timestamp);
+  }
+
+  public async getTotalRevenue(): Promise<number> {
+    const sales = await this.getSales();
+    return sales.reduce((sum, s) => sum + (s.totalRevenue || 0), 0);
+  }
+
+  public async getDiaryEntries(filter?: { days?: number; crop?: string }): Promise<any[]> {
+    const activities = await this.getActivities(50, filter?.crop);
+    const purchases = await this.getPurchases(filter?.crop);
+    const combined = [
+      ...activities.map((a) => ({ ...a, entryType: 'activity' })),
+      ...purchases.map((p) => ({ ...p, entryType: 'purchase' }))
+    ].sort((a, b) => b.timestamp - a.timestamp);
+
+    if (filter?.days) {
+      const cutoff = Date.now() - filter.days * 24 * 60 * 60 * 1000;
+      return combined.filter((e) => e.timestamp >= cutoff);
+    }
+    return combined;
+  }
+
+  public async syncWithServer(): Promise<boolean> {
+    if (typeof fetch === 'undefined') return false;
+    try {
+      const farms = await this.getFarms();
+      const crop_plans = await this.getCropPlans();
+      const purchases = await this.getPurchases();
+      const activities = await this.getActivities();
+      const inventory = await this.getInventory();
+
+      const res = await fetch('/api/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ farms, crop_plans, purchases, activities, inventory })
+      });
+      return res.ok;
+    } catch (e) {
+      return false;
+    }
   }
 
   /**

@@ -109,6 +109,7 @@ export type MasterConversationState =
   | 'LISTENING'
   | 'PROCESSING'
   | 'SPEAKING'
+  | 'WAITING_FOR_CONFIRMATION'
   | 'INTERRUPTED'
   | 'ERROR';
 
@@ -122,6 +123,7 @@ export type ConversationState =
   | 'processing'
   | 'retrieving'
   | 'speaking'
+  | 'waiting_for_confirmation'
   | 'interrupted'
   | 'muted'
   | 'offline_listening'
@@ -223,6 +225,13 @@ export type ConversationIntent =
   | 'activity_record'
   | 'inventory_query'
   | 'expense_query'
+  | 'harvest_record'
+  | 'sale_record'
+  | 'diary_query'
+  | 'pending_work_query'
+  | 'crop_progress_query'
+  | 'transaction_confirm'
+  | 'transaction_cancel'
   | 'plan_evaluation'
   | 'next_steps_query'
   | 'farm_summary_query'
@@ -393,10 +402,72 @@ export interface InventoryItem {
   itemName: string;
   category: InputCategory;
   unit: string;
+  openingStock?: number;
+  plannedQuantity?: number;
   purchasedQuantity: number;
   usedQuantity: number;
+  returnedQuantity?: number;
+  transferredQuantity?: number;
+  lossesQuantity?: number;
   recordedStock: number;
   lastUpdated: number;
+}
+
+export interface InventoryTransaction {
+  id: string;
+  idempotencyKey?: string;
+  date: string;
+  timestamp: number;
+  itemName: string;
+  category: InputCategory;
+  transactionType: 'purchase' | 'usage' | 'return' | 'transfer_in' | 'transfer_out' | 'loss';
+  quantity: number;
+  unit: string;
+  cost?: number;
+  refId?: string;
+  notes?: string;
+}
+
+export interface HarvestRecord {
+  id: string;
+  idempotencyKey?: string;
+  date: string;
+  timestamp: number;
+  crop: string;
+  fieldId?: string;
+  quantityKg: number;
+  qualityGrade?: string;
+  notes?: string;
+}
+
+export interface CropSaleRecord {
+  id: string;
+  idempotencyKey?: string;
+  date: string;
+  timestamp: number;
+  crop: string;
+  quantityKg: number;
+  pricePerKg: number;
+  totalRevenue: number;
+  buyer?: string;
+  notes?: string;
+}
+
+export interface PendingTransaction {
+  id: string;
+  type: 'purchase' | 'usage' | 'harvest' | 'sale' | 'labour' | 'irrigation';
+  item?: string;
+  category?: InputCategory;
+  crop?: string;
+  quantity?: number;
+  unit?: string;
+  price?: number;
+  totalCost?: number;
+  activityType?: string;
+  missingSlot?: 'item' | 'quantity' | 'cost' | 'crop' | 'field' | 'confirmation';
+  confirmationText?: string;
+  idempotencyKey?: string;
+  timestamp: number;
 }
 
 export interface FarmExpense {

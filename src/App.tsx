@@ -114,12 +114,13 @@ export const App: React.FC = () => {
 
     // Synchronize UI AudioState
     setAudioState((prev) => {
-      const isListening = nextState === 'LISTENING';
+      const isListening = nextState === 'LISTENING' || nextState === 'WAITING_FOR_CONFIRMATION';
       const isSpeaking = nextState === 'SPEAKING';
       const isProcessing = nextState === 'PROCESSING';
 
       let label: ConversationState = 'idle';
       if (nextState === 'LISTENING') label = 'listening';
+      else if (nextState === 'WAITING_FOR_CONFIRMATION') label = 'waiting_for_confirmation';
       else if (nextState === 'PROCESSING') label = 'processing';
       else if (nextState === 'SPEAKING') label = 'speaking';
       else if (nextState === 'INTERRUPTED') label = 'interrupted';
@@ -330,32 +331,9 @@ export const App: React.FC = () => {
     setLiveInterimText('');
     setLiveFinalText('');
 
-    // 2. Create and store farmer turn with unique ID & explicit 'farmer' role
-    const farmerTurn: ConversationTurn = {
-      id: 'turn-farmer-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
-      speaker: 'farmer',
-      text: farmerText,
-      language: currentLanguage,
-      timestamp: Date.now()
-    };
-    conversationEngineRef.current.addTurn(farmerTurn);
-    indexedDbService.saveTurn(farmerTurn);
-
-    // 3. Process through conversation intelligence engine
+    // 2. Process through conversation intelligence engine (it records farmer & assistant turns atomically)
     const isOfflineMode = !connectivity.isOnline;
     const response = conversationEngineRef.current.processFarmerTurn(farmerText, isOfflineMode);
-
-    // 4. Create and store assistant turn with unique ID & explicit 'assistant' role
-    const assistantTurn: ConversationTurn = {
-      id: 'turn-assistant-' + (Date.now() + 1) + '-' + Math.random().toString(36).slice(2, 6),
-      speaker: 'assistant',
-      text: response.responseText,
-      language: currentLanguage,
-      timestamp: Date.now() + 1,
-      retrievedEvidence: response.retrievedEvidence
-    };
-    conversationEngineRef.current.addTurn(assistantTurn);
-    indexedDbService.saveTurn(assistantTurn);
 
     const history = conversationEngineRef.current.getHistory();
     setTurns(history);
@@ -366,7 +344,7 @@ export const App: React.FC = () => {
 
     isProcessingTurnRef.current = false;
 
-    // 5. Speak response aloud with half-duplex turn-taking
+    // 3. Speak response aloud with half-duplex turn-taking
     speakAssistantResponse(response.responseText);
   };
 
@@ -402,9 +380,11 @@ export const App: React.FC = () => {
         settlingTimerRef.current = window.setTimeout(() => {
           if (!isSessionActiveRef.current) return;
           audioManagerRef.current.setMicrophoneEnabled(true);
+          const hasPending = conversationEngineRef.current.hasPendingConfirmation();
+          const targetState: MasterConversationState = hasPending ? 'WAITING_FOR_CONFIRMATION' : 'LISTENING';
+          transitionState(targetState, 'audio_settled_resumed_listening');
           speechRecognitionRef.current.resumeRecognition('settled_listening');
-          transitionState('LISTENING', 'audio_settled_resumed_listening');
-          console.log('[TurnManager] Audio settled. Returned to LISTENING for next farmer turn.');
+          console.log(`[TurnManager] Audio settled. Returned to ${targetState} for next farmer turn.`);
         }, 400);
       },
       onInterrupted: () => {
