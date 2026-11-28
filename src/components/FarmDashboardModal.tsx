@@ -32,6 +32,7 @@ export const FarmDashboardModal: React.FC<FarmDashboardModalProps> = ({
   const [summary, setSummary] = useState<FarmSummary | null>(null);
   const [syncState, setSyncState] = useState<SyncStateSummary | null>(null);
   const [loading, setLoading] = useState(true);
+  const [activeTab, setActiveTab] = useState<'overview' | 'crops' | 'inventory' | 'expenses' | 'diary'>('overview');
 
   const loadData = async () => {
     const data = await indexedDbService.getFarmSummary();
@@ -101,12 +102,128 @@ export const FarmDashboardModal: React.FC<FarmDashboardModalProps> = ({
           </button>
         </div>
 
+        {/* Navigation Section Tabs (Section 3 Secondary Browsing) */}
+        <div className="bg-[#f7faf5] border-b border-emerald-900/10 px-4 sm:px-6 py-2 flex items-center gap-1.5 overflow-x-auto text-xs">
+          {[
+            { id: 'overview', label: 'My Farm' },
+            { id: 'crops', label: 'Crop Info' },
+            { id: 'inventory', label: 'Farm Inventory' },
+            { id: 'expenses', label: 'Expenses' },
+            { id: 'diary', label: 'Farm Diary' }
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              onClick={() => setActiveTab(tab.id as any)}
+              className={`px-3 py-1.5 rounded-lg font-bold transition whitespace-nowrap ${
+                activeTab === tab.id
+                  ? 'bg-emerald-800 text-white shadow-xs'
+                  : 'text-emerald-900 hover:bg-emerald-100/70'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
         {/* Content Body */}
         <div className="p-4 sm:p-6 overflow-y-auto space-y-6">
           {loading || !summary ? (
             <div className="p-12 text-center text-stone-500 text-sm">
               <span className="inline-block animate-spin mr-2">🌾</span>
               Loading real farm ledger from IndexedDB...
+            </div>
+          ) : activeTab === 'crops' ? (
+            <div className="space-y-4">
+              <h3 className="text-xs sm:text-sm font-bold text-emerald-950 uppercase tracking-wider">
+                Active Crop Plans & Verified Evaluation
+              </h3>
+              {summary.evaluations.length > 0 ? (
+                summary.evaluations.map((ev, i) => (
+                  <div key={i} className="p-4 rounded-2xl bg-[#f7faf5] border border-emerald-900/15 space-y-2 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-emerald-950 text-sm">{ev.crop} ({ev.currentCropStage})</span>
+                      <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">Actual Spent: ₹{ev.actualSpent}</span>
+                    </div>
+                    <p className="text-stone-700">{language === 'te' ? ev.summaryMessage.te : language === 'hi' ? ev.summaryMessage.hi : ev.summaryMessage.en}</p>
+                    <p className="text-stone-500">Seed progress: {ev.purchasedSeedQty} kg / {ev.plannedSeedQty} kg • Est. budget: ₹{ev.budgetEstimated}</p>
+                  </div>
+                ))
+              ) : (
+                <div className="p-6 rounded-2xl bg-stone-50 border border-stone-200 text-xs text-stone-500 italic">
+                  No crop plan registered yet. Say "I have two acres in Guntur and I want to grow chilli" to create a verified plan.
+                </div>
+              )}
+            </div>
+          ) : activeTab === 'expenses' ? (
+            <div className="space-y-4">
+              <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-between text-xs">
+                <div>
+                  <span className="text-rose-800 font-bold uppercase block">Total Recorded Expenditure</span>
+                  <span className="text-2xl font-black text-rose-950">₹{summary.totalExpenditure}</span>
+                </div>
+                <div className="text-right">
+                  <span className="text-stone-600 block">Sales Revenue: ₹{summary.totalRevenue}</span>
+                  <span className="font-bold text-emerald-800">
+                    Net: {summary.profitLoss >= 0 ? '+' : '-'}₹{Math.abs(summary.profitLoss)}
+                  </span>
+                </div>
+              </div>
+              <p className="text-xs text-stone-500">
+                Use voice queries like "How much did I spend this month?" or "Show fertilizer expenses" to filter by category or crop.
+              </p>
+            </div>
+          ) : activeTab === 'diary' ? (
+            <div className="space-y-3">
+              <h3 className="text-xs sm:text-sm font-bold text-emerald-950 uppercase tracking-wider">
+                Chronological Farm Diary
+              </h3>
+              {summary.recentActivities.length > 0 ? (
+                summary.recentActivities.map((act) => (
+                  <div key={act.id} className="p-3 rounded-xl bg-stone-50 border border-stone-200 text-xs flex items-center justify-between gap-2">
+                    <div>
+                      <span className="font-bold text-emerald-950 capitalize">{act.activityType.replace(/_/g, ' ')}</span>
+                      <span className="text-stone-600"> — {act.crop} ({act.date})</span>
+                      {act.notes && <p className="text-[11px] text-stone-500 mt-0.5">{act.notes}</p>}
+                    </div>
+                    {act.cost ? <span className="font-bold text-rose-700 shrink-0">₹{act.cost}</span> : null}
+                  </div>
+                ))
+              ) : (
+                <div className="p-6 rounded-2xl bg-stone-50 border border-stone-200 text-xs text-stone-500 italic">
+                  No farm diary entries yet. Speak any activity ("I irrigated today", "I paid ₹1000 for labour") to log it here.
+                </div>
+              )}
+            </div>
+          ) : activeTab === 'inventory' ? (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between flex-wrap gap-1">
+                <h3 className="text-xs sm:text-sm font-bold text-emerald-950 uppercase tracking-wider flex items-center gap-1.5">
+                  <Package className="w-4 h-4 text-emerald-700" />
+                  <span>Full Input Inventory Ledger</span>
+                </h3>
+                <span className="text-[11px] text-stone-500">
+                  Closing = Opening + Purchases + Returns + TransfersIn − Usage − TransfersOut − Losses
+                </span>
+              </div>
+              {summary.inventoryStock.length > 0 ? (
+                <div className="space-y-2">
+                  {summary.inventoryStock.map((item, idx) => (
+                    <div key={item.id || idx} className="p-3 rounded-xl bg-stone-50 border border-stone-200 text-xs flex items-center justify-between">
+                      <div>
+                        <span className="font-bold text-emerald-950">{item.itemName}</span>
+                        <span className="text-[11px] text-stone-500 block capitalize">
+                          {item.category} • Purchased: {item.purchasedQuantity} • Returns: {item.returnedQuantity} • Used: {item.usedQuantity} • Losses: {item.lossesQuantity}
+                        </span>
+                      </div>
+                      <span className="font-black text-emerald-800 text-sm">{item.recordedStock} {item.unit}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="p-6 rounded-2xl bg-stone-50 border border-stone-200 text-xs text-stone-500 italic">
+                  No inventory recorded yet.
+                </div>
+              )}
             </div>
           ) : (
             <>

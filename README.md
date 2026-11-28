@@ -1,208 +1,106 @@
-# 🌾 Kisan Voice (రైతు వాణి / किसान वाणी)
+# Kisan Voice (రైతు వాణి / किसान वाणी)
 
 > **"Your Farm. Your Language. Your Voice. Even Without Internet."**
 
-[![Build Status](https://img.shields.io/badge/Build-Passing-22c55e.svg)](https://github.com)
-[![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-PWA%20%7C%20Android%20%7C%20Web-15803d.svg)](#)
-[![Docker](https://img.shields.io/badge/Docker-Ready-0284c7.svg)](#docker-deployment)
-
-**Kisan Voice** is an India-wide, offline-first, multilingual, real-time conversational agricultural AI voicebot designed for Indian farmers. It enables farmers to discuss crop diseases, pests, fertilizer dosages, irrigation, and weather naturally by speaking in their native language—delivering verified guidance from **ICAR**, State Agricultural Universities (**ANGRAU**, **PJTSAU**, **PAU**, **TNAU**), and Krishi Vigyan Kendras (**KVK**), even in remote fields without internet connectivity.
+Kisan Voice is an India-wide, offline-first, multilingual, voice-controlled agricultural assistant and farm management system for Indian farmers. It combines continuous half-duplex voice turn-taking, strict IndexedDB persistence (Dexie.js), automatic server synchronization, and ICAR/ANGRAU/KVK agricultural intelligence so farmers can manage land, crop plans, purchases, input inventory, expenses, harvests, sales, and crop diagnostics naturally.
 
 ---
 
-## 🚀 Key Differentiators
+## Key Architecture & Capabilities
 
-1. **Real-Time Natural Conversational Turn-Taking**:
-   - The farmer taps *Start Conversation* once and speaks naturally.
-   - The microphone remains active across multiple turns without needing to tap after each sentence.
-   - Built-in Voice Activity Detection (VAD) automatically senses when the farmer finishes speaking.
+1. **Continuous Half-Duplex Voice Turn-Taking & Acoustic Echo Protection**:
+   - Deterministic conversation states: `IDLE -> AUDIO_INITIALIZATION -> LISTENING -> PROCESSING -> UNDERSTANDING -> EXECUTING -> SPEAKING -> AUDIO_SETTLING -> LISTENING`.
+   - Microphone input is muted/paused before assistant playback starts, and speech recognition ignores late echo transcripts during playback + settling delay (`AUDIO_SETTLING`) plus echo-similarity filtering.
+   - Supports mute/unmute, interrupt ("Stop Speaking"), replay response, inline transcript correction, and typed text input fallback.
 
-2. **Zero-Latency Barge-In & Interruption Handling**:
-   - If the assistant is speaking and the farmer starts talking, Kisan Voice instantly cancels the current audio playback and captures the farmer's new statement.
+2. **Offline-First Persistence & Automatic Synchronization**:
+   - Frontend stores farms, fields, crop plans, purchases, activities, harvests, crop sales, expenses, inventory items, inventory ledger transactions, knowledge packs, and pending sync operations locally in **IndexedDB** (`kisan-voice-dexie-db` via Dexie.js).
+   - Server stores synced farm ledger operations in `/app/server/data/farm-data.json` via `/api/sync/operations` with UUID idempotency keys, version conflict detection, and exponential backoff (`SyncManager`).
+   - Service Worker (`public/sw.js`) caches the application shell for offline launches.
 
-3. **Multi-Turn Agricultural Context Retention**:
-   - Maintains crop, symptoms, confirmed diagnostic points, and prior answers.
-   - Follow-up questions narrow down diagnoses (e.g., distinguishing nutrient deficiency from viral infection based on whether leaf veins stay green).
+3. **Real Inventory Accounting Ledger**:
+   - Strict stock formula across every item:
+     `Closing Stock = Opening + Purchases + Returns + TransfersIn - Usage - TransfersOut - Losses`
+   - Supports fractional quantities (`0.5 kg`, `"half a kilogram"`, `"1/2 kg"`), returns, field-to-field transfers, losses, and insufficient-stock protection.
 
-4. **100% Genuine Offline Capability**:
-   - PWA Service Worker caches the application shell.
-   - IndexedDB stores downloadable regional **Knowledge Packs** (ICAR/ANGRAU/PJTSAU advisories).
-   - Audio processing, local retrieval, and response synthesis execute on-device when disconnected.
-
-5. **Centralized Indic Language Registry**:
-   - Complete tracking of online/offline ASR, TTS, and terminology readiness.
-   - Initial working prototype tested for **Telugu (`te-IN`)**, **Hindi (`hi-IN`)**, and **English (`en-IN`)**, with architectural readiness for Tamil, Kannada, Marathi, Bengali, and Punjabi.
-
-6. **Verified Agricultural Intelligence**:
-   - Grounded strictly in authentic government advisories.
-   - **No fabricated pesticide dosages** or dangerous chemical formulas.
-   - Displays source institution, publication date, verified date, and the **National Kisan Call Centre Helpline (1800-180-1551)**.
+4. **Honest Multilingual & Offline Speech Reporting**:
+   - Actively tested in **Telugu (`te-IN`)**, **Hindi (`hi-IN`)**, and **English India (`en-IN`)**.
+   - **Speech Recognition Honesty**: Browser Web Speech API ASR requires internet connectivity (`offlineASR: false`). When offline, text input, offline agricultural knowledge packs, and complete farm management workflows continue working locally without fabricating online speech recognition or live weather data.
+   - **Verified Weather**: Uses `/api/weather` (backed by Open-Meteo). Displays real weather when online and explicitly states when weather is unavailable offline.
 
 ---
 
-## 🏛️ System Architecture
+## Language Registry Status
 
-```mermaid
-flowchart TD
-    Farmer["🧑‍🌾 Farmer Spoken Input"] --> MicCapture["🎤 MediaDevices / getUserMedia"]
-    MicCapture --> WebAudio["🎛️ Web Audio API (AnalyserNode + RMS VAD)"]
-    WebAudio --> LiveVis["📊 Real-Time Dynamic Visualizer"]
-    
-    WebAudio --> ASR["🗣️ Indic Speech Recognition (te-IN / hi-IN / en-IN)"]
-    ASR --> TurnDetect{"Voice Activity & Silence Timeout"}
-    
-    TurnDetect -->|Speech Completed| ConvEngine["🧠 Conversation Context & Turn-Taking Engine"]
-    
-    ConvEngine --> ConnCheck{"Connectivity Monitor"}
-    ConnCheck -->|Online| LiveSync["🌐 Live Weather & Govt Advisories"]
-    ConnCheck -->|Offline / Local| LocalDB["💾 IndexedDB Knowledge Packs"]
-    
-    LiveSync --> AgriRetrieval["🔬 Agricultural Intelligence Matcher (ICAR/KVK)"]
-    LocalDB --> AgriRetrieval
-    
-    AgriRetrieval --> MultiTurn{"Requires Clarification?"}
-    MultiTurn -->|Yes| FollowUp["❓ Single Context-Aware Follow-Up Question"]
-    MultiTurn -->|No| Diagnosis["✅ Confirmed Diagnosis & IPM Precautions"]
-    
-    FollowUp --> TTS["🔊 Speech Synthesis (te / hi / en)"]
-    Diagnosis --> TTS
-    
-    TTS --> AudioOut["🔈 Spoken Audio Response"]
-    AudioOut --> AutoReturn["🔄 Automatic Return to Listening"]
-    AutoReturn --> MicCapture
-    
-    Farmer -.->|Interrupts while Assistant Speaks| BargeIn["⚡ Barge-In Controller"]
-    BargeIn -->|Cancel Playback| TTS
+| Language | Native Script | Code | Speech Locale | Web ASR | Offline ASR | TTS Playback | Status |
+|---|---|---|---|---|---|---|---|
+| Telugu | తెలుగు | `te` | `te-IN` | Browser Web Speech API | No (`offlineASR: false`) | Web Speech / `/api/tts` | **Verified** |
+| Hindi | हिन्दी | `hi` | `hi-IN` | Browser Web Speech API | No (`offlineASR: false`) | Web Speech / `/api/tts` | **Verified** |
+| English (India) | English | `en` | `en-IN` | Browser Web Speech API | No (`offlineASR: false`) | Web Speech / `/api/tts` | **Verified** |
+| Tamil / Kannada / Marathi / Bengali / Punjabi / Gujarati | Regional | `ta`..`gu` | Regional | Planned/Experimental | No | Planned/Experimental | **Beta / Planned** |
+
+---
+
+## Quick Start
+
+### 1. Local Development (Single Command)
+
+Prerequisites: **Node.js 18+** and **npm**.
+
+```bash
+git clone <repo-url>
+cd kisan-voice
+npm install
+npm run dev
 ```
 
----
+- Frontend (Vite dev server): `http://127.0.0.1:5173` (with `/api` proxied to backend)
+- Backend (Express API): `http://127.0.0.1:5000`
+- Production build & serve: `npm run build && npm start`
 
-## 🛠️ Technology Stack
-
-| Layer | Technologies |
-|---|---|
-| **Frontend UI** | React 18, TypeScript, Vite 6, Tailwind CSS, Lucide React Icons |
-| **Real-Time Audio** | Web Audio API, `AudioContext`, `AnalyserNode` (24-band RMS VAD), `MediaDevices` |
-| **Speech Recognition** | Indic Web Speech API (`te-IN`, `hi-IN`, `en-IN`), continuous turn-taking |
-| **Speech Synthesis** | Web Speech API `SpeechSynthesisUtterance` with instant barge-in cancellation |
-| **Offline Storage** | IndexedDB via `idb`, Service Worker `CacheStorage`, PWA Web App Manifest |
-| **Backend & APIs** | Node.js, Express, CORS, Open-Meteo Weather Integration |
-| **Containerization** | Docker, Docker Compose (Multi-stage lightweight alpine build) |
-
----
-
-## 📋 Centralized Indic Language Registry
-
-| Language | Native Script | Code | Speech Code | Online ASR | Offline ASR | TTS Engine | Verified Status |
-|---|---|---|---|---|---|---|---|
-| **Telugu** | తెలుగు | `te` | `te-IN` | ✅ Active | ✅ Local | ✅ Active | **Fully Tested** |
-| **Hindi** | हिन्दी | `hi` | `hi-IN` | ✅ Active | ✅ Local | ✅ Active | **Fully Tested** |
-| **English (India)** | English | `en` | `en-IN` | ✅ Active | ✅ Local | ✅ Active | **Fully Tested** |
-| **Tamil** | தமிழ் | `ta` | `ta-IN` | ✅ Active | ⏳ Planned | ✅ Active | Beta Tested |
-| **Kannada** | ಕನ್ನಡ | `kn` | `kn-IN` | ✅ Active | ⏳ Planned | ✅ Active | Beta Tested |
-| **Marathi** | मराठी | `mr` | `mr-IN` | ✅ Active | ⏳ Planned | ✅ Active | Beta Tested |
-| **Bengali** | বাংলা | `bn` | `bn-IN` | ✅ Active | ⏳ Planned | ✅ Active | Ready for Testing |
-| **Punjabi** | ਪੰਜਾਬੀ | `pa` | `pa-IN` | ✅ Active | ⏳ Planned | ✅ Active | Ready for Testing |
-| **Gujarati** | ગુજરાતી | `gu` | `gu-IN` | ✅ Active | ⏳ Planned | ✅ Active | Ready for Testing |
-| **Odia** | ଓଡ଼ିଆ | `or` | `or-IN` | ✅ Active | ⏳ Planned | ⏳ Planned | Planned |
-
----
-
-## ⚡ Quick Start Guide
-
-### Option 1: Docker Deployment (Recommended for Round 2 Judges)
-
-Ensure Docker Desktop is running, then run:
+### 2. Docker Deployment (Zero API Keys Required)
 
 ```bash
 docker compose up --build
 ```
 
-The application will build and start on **http://localhost:5000**.
+- Exposes the built full-stack application on `http://localhost:5000`.
+- Persists `/app/server/data` across container restarts using the named Docker volume `kisan_voice_data`.
+- Starts cleanly without creating `.env` or configuring any API keys.
 
-> **Note**: The application starts immediately without any paid API keys or `.env` files required.
+See `.env.example` for optional runtime variables. Never commit `.env` or secret credentials.
 
-### Option 2: Local Development Setup
+---
 
-Prerequisites: Node.js (v18+) and npm.
+## Verification & Automated Tests
 
 ```bash
-# 1. Clone repository
-git clone https://github.com/your-org/kisan-voice.git
-cd kisan-voice
-
-# 2. Install dependencies
-npm install
-
-# 3. Start development server with live reload
-npm run dev
-
-# 4. Or build and run production server
+# 1. Production TypeScript + Vite build
 npm run build
-npm start
+
+# 2. Core farm management suite
+npx esbuild test/farmManagement.test.js --bundle --platform=node --outfile=test/farmBundle.cjs && node test/farmBundle.cjs
+
+# 3. Advanced multi-field & voice workflow suite
+npx esbuild test/voiceFarmManagementAdvanced.test.js --bundle --platform=node --outfile=test/voiceAdvancedBundle.cjs && node test/voiceAdvancedBundle.cjs
+
+# 4. Master Round 2 architecture suite (Dexie, sync, half-duplex, honest language checks)
+npx esbuild test/masterE2EVerification.test.js --bundle --platform=node --outfile=test/masterE2EBundle.cjs && node test/masterE2EBundle.cjs
+
+# 5. Half-duplex echo guard suite
+npx esbuild test/halfDuplexTurn.test.js --bundle --platform=node --outfile=test/halfDuplexBundle.cjs && node test/halfDuplexBundle.cjs
+
+# 6. Round 2 demonstration scenario & ledger/edge-case suite
+npx esbuild test/round2Scenario.test.js --bundle --platform=node --outfile=test/round2Bundle.cjs && node test/round2Bundle.cjs
+
+# 7. Real Express + Vite + /api proxy integration test
+node test/syncServerE2E.mjs
 ```
 
-Visit **http://localhost:5173** (in dev) or **http://localhost:5000** (in production).
-
 ---
 
-## 🧪 Round 2 Demonstration & Testing Guide
+## Farmer Safety & Privacy
 
-### Test 1: Telugu Online Live Conversation
-1. Select **తెలుగు** from the top language selector.
-2. Tap the large amber **మాట్లాడండి (Start Voice)** button.
-3. Allow microphone permission when prompted.
-4. Speak: *"నా ప్రత్తి ఆకులు పసుపు రంగులోకి మారుతున్నాయి, ఏం చేయాలి?"*
-5. Notice:
-   - Real-time dynamic visualizer reacting to your voice.
-   - Live Telugu speech transcription.
-   - Assistant asks in Telugu: *"క్రింది పాత ఆకులు మారాయా లేక పై లేత ఆకులూ?"* (Lower or upper leaves affected?).
-   - Assistant finishes speaking and **automatically returns to listening mode** without any button presses.
-
-### Test 2: Multi-Turn Context Retention
-1. Answer the follow-up: *"క్రింది పాత ఆకులు మారాయి"* (Lower leaves).
-2. Assistant asks: *"ఆకు ఈనెలు ఆకుపచ్చగానే ఉన్నాయా?"* (Are veins still green?).
-3. Answer: *"అవును, ఆకుపచ్చగా ఉన్నాయి"* (Yes, veins are green).
-4. Kisan Voice combines the context, identifies **Magnesium Deficiency in Cotton**, cites **ICAR-CICR & ANGRAU**, recommends 1% Magnesium Sulphate spray, and displays the verified advisory card.
-
-### Test 3: Barge-In (Interruption Handling)
-1. While Kisan Voice is speaking an answer, immediately begin speaking: *"ఆగండి, మిరప గురించి చెప్పండి"* (Stop, tell me about chilli).
-2. Assistant audio cuts off instantly (barge-in triggered by VAD).
-3. The new question is recognized and processed without requiring manual interaction.
-
-### Test 4: Hindi Voice Conversation
-1. Switch language to **हिन्दी**.
-2. Tap **बात करें**.
-3. Speak: *"गेहूं में पीला रतुआ (येलो रस्ट) के लक्षण दिख रहे हैं"*.
-4. Assistant diagnoses **Stripe Rust (Puccinia striiformis)**, cites **ICAR-IIWBR Karnal**, and guides safe IPM precautions in Hindi.
-
-### Test 5: 100% Offline Conversation
-1. Tap the **Online** pill in the top header (or disconnect WiFi/Internet).
-2. The app switches to **Offline Mode Active**.
-3. Tap **Database icon** to inspect installed Offline Knowledge Packs in IndexedDB.
-4. Ask any question for downloaded crops (Cotton, Chilli, Wheat, Paddy).
-5. Responses and evidence continue generating completely offline.
-
-### Test 6: Automated Test Suite Execution
-Run the automated verification suite:
-
-```bash
-npx esbuild test/kisanVoice.test.js --bundle --platform=node --outfile=test/bundle.cjs && node test/bundle.cjs
-```
-Result: **48 tests passing (0 failures)** covering all diagnostic pathways.
-
----
-
-## 🔒 Farmer Privacy & Safety Commitment
-
-1. **Explicit Session Control**: The microphone is accessed only after the farmer explicitly taps the *Start Conversation* button.
-2. **Immediate Track Release**: Ending a session stops all `MediaStreamTrack` audio instances immediately.
-3. **Zero Audio Retention**: Raw voice audio is never recorded, stored on external servers, or monetized.
-4. **No Fabricated Chemicals**: All chemical recommendations strictly cite verified government research institutes.
-5. **Kisan Call Centre Integration**: Free referral hotline **1800-180-1551** is always visible for direct human scientist assistance.
-
----
-
-## 📄 License
-This project is licensed under the MIT License — open-source for public agricultural empowerment.
+- Microphone access starts only after explicit user action (`Start Voice`), and all audio tracks are released on session end.
+- Raw farmer audio is never stored or uploaded to third-party training servers.
+- Chemical & advisory guidance is grounded in ICAR / ANGRAU / KVK references with National Kisan Call Centre helpline **1800-180-1551**.

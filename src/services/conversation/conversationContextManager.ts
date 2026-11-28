@@ -4,6 +4,7 @@ import {
   ConversationTurn,
   CropPlan,
   Farm,
+  FarmerProfile,
   Field,
   LanguageCode
 } from '../../types';
@@ -15,6 +16,8 @@ export interface ActivePendingQuestion {
     | 'district'
     | 'irrigation'
     | 'variety'
+    | 'add_field_details'
+    | 'add_field_crop'
     | 'purchase_item'
     | 'purchase_quantity'
     | 'purchase_cost'
@@ -35,10 +38,12 @@ export class ConversationContextManager {
   public history: ConversationTurn[] = [];
 
   // Active Farm Memory
+  public farmerProfile: FarmerProfile | null = null;
   public activeFarm: Farm | null = null;
   public fields: Field[] = [];
   public activeField: Field | null = null;
   public activePlan: CropPlan | null = null;
+  public lastTurnOffline = false;
 
   // Turn Context & Dialog Tracking
   public context: ConversationContext;

@@ -24,11 +24,12 @@ FROM node:20-alpine AS runner
 WORKDIR /app
 
 ENV NODE_ENV=production
+ENV HOST=0.0.0.0
 ENV PORT=5000
 
 # Install production dependencies only
 COPY package*.json ./
-RUN npm ci --only=production
+RUN npm ci --only=production && mkdir -p /app/server/data
 
 # Copy built frontend assets from builder stage
 COPY --from=builder /app/dist ./dist

@@ -18,7 +18,8 @@ import {
   CloudUpload,
   RefreshCw,
   PanelRightOpen,
-  PanelRightClose
+  PanelRightClose,
+  Pencil
 } from 'lucide-react';
 import {
   AgriculturalRecord,
@@ -75,6 +76,8 @@ export const LiveConversation: React.FC<LiveConversationProps> = ({
   const scrollRef = useRef<HTMLDivElement>(null);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [textInput, setTextInput] = useState('');
+  const [editingTurnId, setEditingTurnId] = useState<string | null>(null);
+  const [editedTurnText, setEditedTurnText] = useState('');
   const [showMobileFarmPanel, setShowMobileFarmPanel] = useState(false);
   const langInfo = getLanguageInfo(currentLanguage);
 
@@ -238,8 +241,10 @@ export const LiveConversation: React.FC<LiveConversationProps> = ({
               </div>
             )}
 
-            {turns.map((turn) => {
+            {turns.map((turn, idx) => {
               const isFarmer = turn.speaker === 'farmer';
+              const isLatestFarmer =
+                isFarmer && turns.slice(idx + 1).every((next) => next.speaker !== 'farmer');
               return (
                 <div
                   key={turn.id}
@@ -255,7 +260,59 @@ export const LiveConversation: React.FC<LiveConversationProps> = ({
                         : 'bg-white border border-emerald-900/10 text-emerald-950 rounded-bl-xs'
                     }`}
                   >
-                    <p className="whitespace-pre-wrap">{turn.text}</p>
+                    {editingTurnId === turn.id ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const corrected = editedTurnText.trim();
+                          setEditingTurnId(null);
+                          if (corrected) onDirectAnswer(corrected);
+                        }}
+                        className="flex flex-col gap-2 min-w-[210px]"
+                      >
+                        <input
+                          type="text"
+                          value={editedTurnText}
+                          onChange={(e) => setEditedTurnText(e.target.value)}
+                          className="px-2.5 py-1.5 rounded-lg bg-white text-emerald-950 text-xs font-medium outline-none"
+                          autoFocus
+                        />
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setEditingTurnId(null)}
+                            className="px-2 py-1 rounded text-[10px] bg-emerald-900 text-emerald-100"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="submit"
+                            className="px-2.5 py-1 rounded text-[10px] font-bold bg-amber-300 text-emerald-950"
+                          >
+                            Send Correction
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <p className="whitespace-pre-wrap">{turn.text}</p>
+                    )}
+
+                    {isFarmer && isLatestFarmer && editingTurnId !== turn.id && (
+                      <div className="mt-1.5 flex justify-end">
+                        <button
+                          onClick={() => {
+                            setEditingTurnId(turn.id);
+                            setEditedTurnText(turn.text);
+                          }}
+                          className="text-[10px] text-emerald-200 hover:text-white flex items-center gap-1 font-medium"
+                          title="Correct last transcript"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>Correct transcript</span>
+                        </button>
+                      </div>
+                    )}
+
                     {!isFarmer && (
                       <div className="mt-2 pt-1.5 border-t border-emerald-900/10 flex items-center justify-between gap-2">
                         {turn.retrievedEvidence ? (
