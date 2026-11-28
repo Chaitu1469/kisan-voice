@@ -23,6 +23,55 @@ app.get('/api/health', (req, res) => {
   });
 });
 
+// High-Fidelity Indic Speech Generation Endpoint (Telugu, Hindi, English, etc.)
+app.get('/api/tts', async (req, res) => {
+  const text = (req.query.text || '').toString().trim();
+  const lang = (req.query.lang || 'te').toString().toLowerCase();
+
+  if (!text) {
+    return res.status(400).json({ error: 'Text query parameter is required' });
+  }
+
+  // Map language codes
+  let targetLang = 'te';
+  if (lang.startsWith('hi')) targetLang = 'hi';
+  else if (lang.startsWith('en')) targetLang = 'en-IN';
+  else if (lang.startsWith('te')) targetLang = 'te';
+  else if (lang.startsWith('ta')) targetLang = 'ta';
+  else if (lang.startsWith('kn')) targetLang = 'kn';
+  else if (lang.startsWith('mr')) targetLang = 'mr';
+  else if (lang.startsWith('bn')) targetLang = 'bn';
+  else if (lang.startsWith('pa')) targetLang = 'pa';
+  else if (lang.startsWith('gu')) targetLang = 'gu';
+
+  try {
+    const encodedText = encodeURIComponent(text.slice(0, 300));
+    const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodedText}&tl=${targetLang}&client=tw-ob`;
+
+    const audioRes = await fetch(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+      }
+    });
+
+    if (!audioRes.ok) {
+      throw new Error(`TTS provider returned HTTP ${audioRes.status}`);
+    }
+
+    res.set({
+      'Content-Type': 'audio/mpeg',
+      'Cache-Control': 'public, max-age=86400',
+      'Access-Control-Allow-Origin': '*'
+    });
+
+    const arrayBuffer = await audioRes.arrayBuffer();
+    res.send(Buffer.from(arrayBuffer));
+  } catch (err) {
+    console.error('[TTS API Error]:', err.message);
+    res.status(502).json({ error: 'TTS audio synthesis failed', details: err.message });
+  }
+});
+
 // Live Advisories Endpoint (Aggregated from ICAR & Ministry of Agriculture)
 app.get('/api/advisories', (req, res) => {
   res.json({

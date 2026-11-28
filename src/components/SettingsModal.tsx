@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   X,
   Settings,
@@ -8,16 +8,30 @@ import {
   HardDrive,
   Cpu,
   Info,
-  CheckCircle2
+  CheckCircle2,
+  Play
 } from 'lucide-react';
 import { LanguageCode } from '../types';
 
 interface SettingsModalProps {
   language: LanguageCode;
+  onTestSpeakers: () => void;
   onClose: () => void;
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  language,
+  onTestSpeakers,
+  onClose
+}) => {
+  const [testPlayed, setTestPlayed] = useState(false);
+
+  const handleTest = () => {
+    onTestSpeakers();
+    setTestPlayed(true);
+    setTimeout(() => setTestPlayed(false), 2000);
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in">
       <div className="bg-white rounded-2xl shadow-2xl max-w-xl w-full max-h-[85vh] flex flex-col border border-emerald-900/15 overflow-hidden">
@@ -32,7 +46,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                 Settings & Farmer Privacy
               </h2>
               <p className="text-xs text-stone-600">
-                Audio permissions, local processing guarantees and system info
+                Audio permissions, speaker verification and system info
               </p>
             </div>
           </div>
@@ -46,8 +60,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
 
         {/* Content */}
         <div className="p-6 overflow-y-auto space-y-4 text-xs">
+          {/* Speaker Sound Test Card */}
+          <div className="p-4 rounded-xl bg-emerald-50/80 border border-emerald-200 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="p-2.5 rounded-xl bg-emerald-600 text-white shrink-0">
+                <Volume2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-bold text-emerald-950 text-sm">Speaker & Audio Output Test</h3>
+                <p className="text-stone-600">
+                  Verify that sound plays clearly through your device speakers or headphones.
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={handleTest}
+              className={`px-3.5 py-2 rounded-xl font-bold text-xs shadow-xs transition flex items-center gap-1.5 shrink-0 ${
+                testPlayed
+                  ? 'bg-emerald-700 text-white'
+                  : 'bg-emerald-800 hover:bg-emerald-900 text-white'
+              }`}
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>{testPlayed ? 'Playing...' : 'Test Speakers'}</span>
+            </button>
+          </div>
+
           {/* Privacy Guarantee Box */}
-          <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2">
+          <div className="p-4 rounded-xl bg-stone-50 border border-stone-200 space-y-2">
             <h3 className="font-bold text-emerald-950 flex items-center gap-1.5 text-sm">
               <Shield className="w-4 h-4 text-emerald-700" />
               Farmer Privacy Commitment
@@ -84,8 +124,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                 <span className="font-bold text-emerald-800">Supported (24-band AnalyserNode)</span>
               </div>
               <div className="p-3 rounded-xl bg-stone-50 border border-stone-200">
-                <span className="text-stone-500 block">Speech Synthesis:</span>
-                <span className="font-bold text-emerald-800">Available (Barge-in Enabled)</span>
+                <span className="text-stone-500 block">Speech Output:</span>
+                <span className="font-bold text-emerald-800">Online MP3 + Local SpeechSynth</span>
               </div>
               <div className="p-3 rounded-xl bg-stone-50 border border-stone-200">
                 <span className="text-stone-500 block">Offline Cache:</span>
@@ -93,7 +133,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
               </div>
               <div className="p-3 rounded-xl bg-stone-50 border border-stone-200">
                 <span className="text-stone-500 block">Knowledge Engine:</span>
-                <span className="font-bold text-emerald-800">ICAR / ANGRAU / KVK Grounded</span>
+                <span className="font-bold text-emerald-800">ICAR / ANGRAU Grounded</span>
               </div>
             </div>
           </div>

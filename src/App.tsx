@@ -88,6 +88,7 @@ export const App: React.FC = () => {
   const conversationEngineRef = useRef<ConversationEngine>(
     new ConversationEngine('te', 'Andhra Pradesh', 'Guntur')
   );
+  const speechStartTimeRef = useRef<number>(0);
 
   // Subscribe to connectivity changes & load initial data
   useEffect(() => {
@@ -136,6 +137,9 @@ export const App: React.FC = () => {
    * Initiates continuous microphone capture, VAD, and speech turn-taking.
    */
   const handleStartConversation = async () => {
+    // 0. Unlock browser audio during explicit user interaction
+    await speechSynthesisRef.current.unlockAudio();
+
     setAudioState((prev) => ({
       ...prev,
       stateLabel: 'requesting_permission',
@@ -155,16 +159,23 @@ export const App: React.FC = () => {
         // Speech detected callback (Voice Activity Detection & Barge-In)
         (level) => {
           setAudioState((prev) => {
-            // Barge-In: If assistant is speaking and farmer speaks, interrupt immediately!
+            // Barge-In: If assistant is speaking and farmer speaks, check acoustic bleed
             if (prev.isSpeaking) {
-              console.log('[Barge-In] Farmer interrupted assistant speech. Cancelling audio playback.');
-              speechSynthesisRef.current.cancel();
-              return {
-                ...prev,
-                isSpeaking: false,
-                speechDetected: true,
-                stateLabel: 'interrupted'
-              };
+              const elapsed = Date.now() - speechStartTimeRef.current;
+              // Ignore acoustic bleed: Only allow interruption if speech has been playing for at least 1200ms
+              // AND sound level is high (> 70) indicating deliberate farmer speech
+              if (elapsed > 1200 && level > 70) {
+                console.log('[Barge-In] Farmer deliberate speech detected. Stopping assistant speech.');
+                speechSynthesisRef.current.cancel();
+                speechRecognitionRef.current.resumeRecognition();
+                return {
+                  ...prev,
+                  isSpeaking: false,
+                  speechDetected: true,
+                  stateLabel: 'interrupted'
+                };
+              }
+              return prev; // Ignore speaker acoustic bleed
             }
             return {
               ...prev,
@@ -297,6 +308,9 @@ export const App: React.FC = () => {
    * Whatever is displayed is spoken in full.
    */
   const speakAssistantResponse = (text: string) => {
+    // 1. Temporarily pause speech recognition so it does not capture assistant voice
+    speechRecognitionRef.current.pauseRecognition();
+
     setAudioState((prev) => ({
       ...prev,
       isSpeaking: true,
@@ -304,8 +318,11 @@ export const App: React.FC = () => {
       errorMessage: null
     }));
 
+    speechStartTimeRef.current = Date.now();
+
     speechSynthesisRef.current.speak(text, currentLanguage, {
       onStart: () => {
+        speechStartTimeRef.current = Date.now();
         setAudioState((prev) => ({
           ...prev,
           isSpeaking: true,
@@ -314,6 +331,7 @@ export const App: React.FC = () => {
       },
       onEnd: () => {
         // Automatically return to listening mode! Farmer speaks next turn without pressing mic!
+        speechRecognitionRef.current.resumeRecognition();
         setAudioState((prev) => ({
           ...prev,
           isSpeaking: false,
@@ -323,6 +341,7 @@ export const App: React.FC = () => {
       },
       onInterrupted: () => {
         console.log('[TTS] Assistant speech was interrupted by farmer');
+        speechRecognitionRef.current.resumeRecognition();
         setAudioState((prev) => ({
           ...prev,
           isSpeaking: false,
@@ -331,6 +350,7 @@ export const App: React.FC = () => {
       },
       onError: (errorMsg) => {
         console.warn('[TTS] Speech synthesis notice:', errorMsg);
+        speechRecognitionRef.current.resumeRecognition();
         setAudioState((prev) => ({
           ...prev,
           isSpeaking: false,
@@ -345,6 +365,7 @@ export const App: React.FC = () => {
    */
   const handleStopSpeaking = () => {
     speechSynthesisRef.current.cancel();
+    speechRecognitionRef.current.resumeRecognition();
     setAudioState((prev) => ({
       ...prev,
       isSpeaking: false,
@@ -356,7 +377,8 @@ export const App: React.FC = () => {
   /**
    * Replay last spoken response
    */
-  const handleReplayLastResponse = () => {
+  const handleReplayLastResponse = async () => {
+    await speechSynthesisRef.current.unlockAudio();
     const lastAssistantTurn = [...turns].reverse().find((t) => t.speaker === 'assistant');
     if (lastAssistantTurn) {
       speakAssistantResponse(lastAssistantTurn.text);
@@ -366,7 +388,8 @@ export const App: React.FC = () => {
   /**
    * Replay a specific turn
    */
-  const handleReplaySpecificTurn = (text: string) => {
+  const handleReplaySpecificTurn = async (text: string) => {
+    await speechSynthesisRef.current.unlockAudio();
     speakAssistantResponse(text);
   };
 
@@ -670,7 +693,10 @@ export const App: React.FC = () => {
           onClearChat={handleClearChat}
           onEndConversation={handleEndConversation}
           onViewEvidence={(record) => setEvidenceRecord(record)}
-          onDirectAnswer={(text) => handleFarmerSpeechComplete(text)}
+          onDirectAnswer={(text) => {
+            speechSynthesisRef.current.unlockAudio();
+            handleFarmerSpeechComplete(text);
+          }}
         />
       )}
 
@@ -706,6 +732,7 @@ export const App: React.FC = () => {
       {isSettingsModalOpen && (
         <SettingsModal
           language={currentLanguage}
+          onTestSpeakers={() => speechSynthesisRef.current.testSpeakers()}
           onClose={() => setIsSettingsModalOpen(false)}
         />
       )}
