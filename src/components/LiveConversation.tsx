@@ -205,7 +205,11 @@ export const LiveConversation: React.FC<LiveConversationProps> = ({
         {/* Conversation Transcript + Audio Controls Column */}
         <div className="flex-1 md:col-span-7 lg:col-span-8 flex flex-col overflow-hidden">
           {/* Honest Voice Engine Limitation Notice (Never pretends offline ASR works) */}
-          {(audioState.sttStatusMessage || audioState.ttsStatusMessage) && (
+          {(audioState.sttStatusMessage ||
+            (audioState.ttsStatusMessage &&
+              (audioState.ttsStatusMessage.includes('unavailable') ||
+                audioState.ttsStatusMessage.includes('failed') ||
+                audioState.ttsStatusMessage.includes('No offline')))) && (
             <div className="bg-amber-50 border-b border-amber-200 px-3 sm:px-5 py-1.5 text-[11px] text-amber-900 flex items-center gap-2">
               <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
               <span className="truncate">

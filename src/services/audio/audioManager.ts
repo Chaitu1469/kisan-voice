@@ -13,10 +13,13 @@ export class AudioManager {
   private consecutiveSpeechFrames: number = 0;
   private speechDetectedCallback?: (level: number) => void;
   private audioLevelCallback?: (level: number) => void;
+  private deviceDisconnectedCallback?: (reason: string) => void;
+  private deviceChangeHandler: (() => void) | null = null;
 
   public async start(
     onAudioLevel: (level: number) => void,
-    onSpeechDetected?: (level: number) => void
+    onSpeechDetected?: (level: number) => void,
+    onDeviceDisconnected?: (reason: string) => void
   ): Promise<MediaStream> {
     if (this.isRunning && this.mediaStream) {
       this.setMicrophoneEnabled(true);
@@ -25,6 +28,7 @@ export class AudioManager {
 
     this.audioLevelCallback = onAudioLevel;
     this.speechDetectedCallback = onSpeechDetected;
+    this.deviceDisconnectedCallback = onDeviceDisconnected;
     this.microphoneEnabled = true;
 
     try {
@@ -49,6 +53,30 @@ export class AudioManager {
 
       const stream = await navigator.mediaDevices.getUserMedia(constraints);
       this.mediaStream = stream;
+
+      // Listen for hardware microphone disconnection
+      stream.getAudioTracks().forEach((track) => {
+        track.onended = () => {
+          if (this.isRunning && this.deviceDisconnectedCallback) {
+            console.warn('[AudioManager] Audio track ended unexpectedly (device disconnected).');
+            this.deviceDisconnectedCallback('Microphone disconnected. Please reconnect or use text input.');
+          }
+        };
+      });
+
+      if (navigator.mediaDevices?.addEventListener) {
+        this.deviceChangeHandler = async () => {
+          if (!this.isRunning) return;
+          try {
+            const devices = await navigator.mediaDevices.enumerateDevices();
+            const hasMic = devices.some((d) => d.kind === 'audioinput');
+            if (!hasMic && this.deviceDisconnectedCallback) {
+              this.deviceDisconnectedCallback('No microphone input device detected.');
+            }
+          } catch {}
+        };
+        navigator.mediaDevices.addEventListener('devicechange', this.deviceChangeHandler);
+      }
 
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.audioContext = new AudioCtx();
@@ -162,6 +190,11 @@ export class AudioManager {
     if (this.audioContext && this.audioContext.state !== 'closed') {
       this.audioContext.close();
       this.audioContext = null;
+    }
+
+    if (this.deviceChangeHandler && navigator.mediaDevices?.removeEventListener) {
+      navigator.mediaDevices.removeEventListener('devicechange', this.deviceChangeHandler);
+      this.deviceChangeHandler = null;
     }
 
     if (this.audioLevelCallback) {

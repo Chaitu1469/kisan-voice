@@ -514,6 +514,13 @@ export class IndexedDbService {
               matched.updatedAt = now;
               matched.syncStatus = 'pending';
               await offlineDatabase.inventory.put(matched);
+              await this.enqueueSyncOperation(
+                'inventory',
+                'upsert',
+                matched.id,
+                matched,
+                `${matched.id}-act-upd-${now}`
+              );
             } else {
               const tx: InventoryTransaction = {
                 id: `tx-act-${record.id}`,
@@ -534,6 +541,13 @@ export class IndexedDbService {
               await offlineDatabase.transactions.put(tx);
               const updatedInv = inventoryService.applyTransaction(matched, tx);
               await offlineDatabase.inventory.put(updatedInv);
+              await this.enqueueSyncOperation(
+                'inventory',
+                'upsert',
+                updatedInv.id,
+                updatedInv,
+                `${updatedInv.id}-act-${record.id}`
+              );
             }
           }
         }

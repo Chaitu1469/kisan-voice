@@ -85,53 +85,239 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-// High-Fidelity Indic Speech Generation Endpoint (Telugu, Hindi, English, etc.)
+// =====================================================================
+// High-Fidelity Indic TTS Endpoint — Multi-Provider Fallback Chain
+// =====================================================================
+// Provider priority:
+//   1. VoiceRSS (only if process.env.VOICERSS_API_KEY is configured)
+//   2. Google Translate TTS server-side endpoint (zero-key, Indic-capable)
+//   3. 503 with clear JSON reason so frontend falls back to browser TTS
+//
+// Includes: error classification, controlled retries, 30s circuit breaker,
+// and /api/tts/status health endpoint. Never exposes keys to clients.
+// =====================================================================
+
+const TTS_LANG_MAP = {
+  te: 'te-in',
+  hi: 'hi-in',
+  en: 'en-in',
+  ta: 'ta-in',
+  kn: 'kn-in',
+  mr: 'mr-in',
+  bn: 'bn-in',
+  pa: 'pa-in',
+  gu: 'gu-in',
+  or: 'or-in'
+};
+
+const ttsHealth = {
+  consecutiveFailures: 0,
+  circuitOpenUntil: 0,
+  lastProvider: 'google-tts',
+  lastSuccessAt: null,
+  lastErrorClassification: null, // 'NO_KEY' | 'TIMEOUT' | 'NETWORK_UNREACHABLE' | 'PROVIDER_DOWN' | 'UNSUPPORTED_LANGUAGE'
+  lastErrorMessage: null
+};
+
+function classifyTtsError(err) {
+  const msg = (err?.message || String(err || '')).toLowerCase();
+  if (msg.includes('abort') || msg.includes('timeout')) return 'TIMEOUT';
+  if (msg.includes('enotfound') || msg.includes('econnrefused') || msg.includes('enetunreach') || msg.includes('fetch failed')) {
+    return 'NETWORK_UNREACHABLE';
+  }
+  if (msg.includes('api key')) return 'NO_KEY';
+  if (msg.includes('unsupported') || msg.includes('400')) return 'UNSUPPORTED_LANGUAGE';
+  return 'PROVIDER_DOWN';
+}
+
+async function tryGoogleTTS(text, langCode) {
+  const gttsLang = langCode.split('-')[0];
+  const encoded = encodeURIComponent(text.slice(0, 200));
+  const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encoded}&tl=${gttsLang}&client=gtx&ttsspeed=0.9`;
+
+  const maxAttempts = 2;
+  let lastError = 'Unknown error';
+  let lastClassification = 'PROVIDER_DOWN';
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = new AbortController();
+    const tid = setTimeout(() => controller.abort(), 5000);
+
+    try {
+      const r = await fetch(url, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Mobile Safari/537.36',
+          'Accept': 'audio/mpeg,audio/*;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.5',
+          'Referer': 'https://translate.google.com/',
+          'Origin': 'https://translate.google.com'
+        },
+        signal: controller.signal
+      });
+      clearTimeout(tid);
+
+      if (!r.ok) {
+        throw new Error(`Google TTS HTTP ${r.status}`);
+      }
+      const contentType = r.headers.get('content-type') || '';
+      if (!contentType.includes('audio')) {
+        throw new Error(`Google TTS returned non-audio content-type: ${contentType}`);
+      }
+      const buf = await r.arrayBuffer();
+      if (!buf || buf.byteLength < 500) {
+        throw new Error(`Google TTS response too small (${buf?.byteLength ?? 0} bytes)`);
+      }
+      return { ok: true, buffer: Buffer.from(buf), contentType: 'audio/mpeg' };
+    } catch (err) {
+      clearTimeout(tid);
+      lastError = err.message;
+      lastClassification = classifyTtsError(err);
+      if (attempt < maxAttempts) {
+        await new Promise((res) => setTimeout(res, 350 * attempt));
+      }
+    }
+  }
+  return { ok: false, error: lastError, classification: lastClassification };
+}
+
+async function tryVoiceRSS(text, langCode) {
+  const apiKey = (process.env.VOICERSS_API_KEY || '').trim();
+  if (!apiKey) {
+    return { ok: false, error: 'VOICERSS_API_KEY not configured', classification: 'NO_KEY' };
+  }
+
+  const encoded = encodeURIComponent(text.slice(0, 500));
+  const url = `https://api.voicerss.org/?key=${apiKey}&hl=${langCode}&src=${encoded}&f=48khz_16bit_stereo&c=OGG&r=0`;
+
+  const controller = new AbortController();
+  const tid = setTimeout(() => controller.abort(), 5000);
+
+  try {
+    const r = await fetch(url, {
+      headers: { 'User-Agent': 'KisanVoice/1.0' },
+      signal: controller.signal
+    });
+    clearTimeout(tid);
+
+    if (!r.ok) {
+      throw new Error(`VoiceRSS HTTP ${r.status}`);
+    }
+    const contentType = r.headers.get('content-type') || '';
+    const buf = await r.arrayBuffer();
+
+    const textCheck = Buffer.from(buf).toString('utf-8', 0, 64);
+    if (textCheck.startsWith('ERROR') || textCheck.includes('The API access is') || buf.byteLength < 500) {
+      throw new Error(`VoiceRSS error: ${textCheck.slice(0, 80)}`);
+    }
+
+    return {
+      ok: true,
+      buffer: Buffer.from(buf),
+      contentType: contentType.includes('ogg') ? 'audio/ogg' : contentType || 'audio/ogg'
+    };
+  } catch (err) {
+    clearTimeout(tid);
+    return { ok: false, error: err.message, classification: classifyTtsError(err) };
+  }
+}
+
+app.get('/api/tts/status', (req, res) => {
+  const now = Date.now();
+  const circuitOpen = ttsHealth.circuitOpenUntil > now;
+  res.json({
+    onlineTtsAvailable: !circuitOpen,
+    provider: ttsHealth.lastProvider,
+    circuitState: circuitOpen ? 'open' : 'closed',
+    retryAfterMs: circuitOpen ? ttsHealth.circuitOpenUntil - now : 0,
+    lastSuccessAt: ttsHealth.lastSuccessAt,
+    lastErrorClassification: ttsHealth.lastErrorClassification
+  });
+});
+
 app.get('/api/tts', async (req, res) => {
   const text = (req.query.text || '').toString().trim();
-  const lang = (req.query.lang || 'te').toString().toLowerCase();
+  const rawLang = (req.query.lang || 'te').toString().toLowerCase().split('-')[0];
 
   if (!text) {
     return res.status(400).json({ error: 'Text query parameter is required' });
   }
 
-  // Map language codes
-  let targetLang = 'te';
-  if (lang.startsWith('hi')) targetLang = 'hi';
-  else if (lang.startsWith('en')) targetLang = 'en-IN';
-  else if (lang.startsWith('te')) targetLang = 'te';
-  else if (lang.startsWith('ta')) targetLang = 'ta';
-  else if (lang.startsWith('kn')) targetLang = 'kn';
-  else if (lang.startsWith('mr')) targetLang = 'mr';
-  else if (lang.startsWith('bn')) targetLang = 'bn';
-  else if (lang.startsWith('pa')) targetLang = 'pa';
-  else if (lang.startsWith('gu')) targetLang = 'gu';
-
-  try {
-    const encodedText = encodeURIComponent(text.slice(0, 300));
-    const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodedText}&tl=${targetLang}&client=tw-ob`;
-
-    const audioRes = await fetch(url, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-      }
+  const langCode = TTS_LANG_MAP[rawLang];
+  if (!langCode) {
+    return res.status(400).json({
+      error: 'UNSUPPORTED_LANGUAGE',
+      fallback: 'browser_speech',
+      message: `Language "${rawLang}" is not supported by online TTS.`
     });
-
-    if (!audioRes.ok) {
-      throw new Error(`TTS provider returned HTTP ${audioRes.status}`);
-    }
-
-    res.set({
-      'Content-Type': 'audio/mpeg',
-      'Cache-Control': 'public, max-age=86400',
-      'Access-Control-Allow-Origin': '*'
-    });
-
-    const arrayBuffer = await audioRes.arrayBuffer();
-    res.send(Buffer.from(arrayBuffer));
-  } catch (err) {
-    console.error('[TTS API Error]:', err.message);
-    res.status(502).json({ error: 'TTS audio synthesis failed', details: err.message });
   }
+
+  // Circuit breaker: avoid hammering unreachable upstream provider
+  const now = Date.now();
+  if (ttsHealth.circuitOpenUntil > now) {
+    return res.status(503).json({
+      error: 'TTS_CIRCUIT_OPEN',
+      classification: ttsHealth.lastErrorClassification || 'NETWORK_UNREACHABLE',
+      fallback: 'browser_speech',
+      retryAfterMs: ttsHealth.circuitOpenUntil - now,
+      message: 'Online TTS temporarily paused after repeated failures. Using browser speech synthesis.'
+    });
+  }
+
+  // Provider 1: Configured VoiceRSS (only if VOICERSS_API_KEY env var is set)
+  if (process.env.VOICERSS_API_KEY) {
+    const vrResult = await tryVoiceRSS(text, langCode);
+    if (vrResult.ok) {
+      ttsHealth.consecutiveFailures = 0;
+      ttsHealth.circuitOpenUntil = 0;
+      ttsHealth.lastProvider = 'voicerss';
+      ttsHealth.lastSuccessAt = new Date().toISOString();
+      ttsHealth.lastErrorClassification = null;
+      res.set({
+        'Content-Type': vrResult.contentType,
+        'Cache-Control': 'public, max-age=86400',
+        'Access-Control-Allow-Origin': '*',
+        'X-TTS-Provider': 'voicerss'
+      });
+      return res.send(vrResult.buffer);
+    }
+    console.warn(`[TTS] VoiceRSS failed (${vrResult.classification}): ${vrResult.error}`);
+  }
+
+  // Provider 2: Google TTS (zero-key, server-side)
+  const gtResult = await tryGoogleTTS(text, langCode);
+  if (gtResult.ok) {
+    ttsHealth.consecutiveFailures = 0;
+    ttsHealth.circuitOpenUntil = 0;
+    ttsHealth.lastProvider = 'google-tts';
+    ttsHealth.lastSuccessAt = new Date().toISOString();
+    ttsHealth.lastErrorClassification = null;
+    res.set({
+      'Content-Type': gtResult.contentType,
+      'Cache-Control': 'public, max-age=86400',
+      'Access-Control-Allow-Origin': '*',
+      'X-TTS-Provider': 'google-tts'
+    });
+    return res.send(gtResult.buffer);
+  }
+
+  // All providers failed — update circuit breaker
+  ttsHealth.consecutiveFailures += 1;
+  ttsHealth.lastErrorClassification = gtResult.classification || 'PROVIDER_DOWN';
+  ttsHealth.lastErrorMessage = gtResult.error;
+  if (ttsHealth.consecutiveFailures >= 2) {
+    ttsHealth.circuitOpenUntil = Date.now() + 30000;
+    console.warn(`[TTS] Circuit opened for 30s (${ttsHealth.lastErrorClassification}): ${gtResult.error}`);
+  } else {
+    console.warn(`[TTS] Provider failed (${ttsHealth.lastErrorClassification}): ${gtResult.error}`);
+  }
+
+  return res.status(503).json({
+    error: 'TTS_PROVIDERS_UNAVAILABLE',
+    classification: ttsHealth.lastErrorClassification,
+    fallback: 'browser_speech',
+    lang: langCode,
+    message: `Online TTS unavailable (${ttsHealth.lastErrorClassification}). Falling back to browser speech synthesis.`
+  });
 });
 
 // Live Advisories Endpoint (Aggregated from ICAR & Ministry of Agriculture)
@@ -619,6 +805,73 @@ app.post('/api/sync/operations', (req, res) => {
       }
 
       if (op.idempotencyKey) data.processed_keys.push(op.idempotencyKey);
+
+      // Reconcile server inventory & transaction ledger if a purchase/activity was synced without a separate inventory op in the same batch
+      const hasInventoryOpForBatch = operations.some((o) => o.entityType === 'inventory');
+      if (!hasInventoryOpForBatch) {
+        if (op.entityType === 'purchase' && parseFloat(cleanPayload.quantity) > 0) {
+          const qty = parseFloat(cleanPayload.quantity) || 0;
+          const invKey = (cleanPayload.itemName || 'Fertilizer').toLowerCase();
+          const txId = `tx-pur-${cleanPayload.id}`;
+          if (!data.transactions.some((t) => t.id === txId)) {
+            const existingInv = data.inventory.find((i) => i.itemName.toLowerCase() === invKey);
+            if (existingInv) {
+              existingInv.purchasedQuantity = +((existingInv.purchasedQuantity || 0) + qty).toFixed(2);
+              existingInv.recordedStock = +((existingInv.recordedStock || 0) + qty).toFixed(2);
+              existingInv.lastUpdated = Date.now();
+            } else {
+              data.inventory.push({
+                id: `inv-${cleanPayload.itemName.toLowerCase().replace(/[^a-z0-9]/g, '-')}-${cleanPayload.unit || 'kg'}`,
+                itemName: cleanPayload.itemName,
+                category: cleanPayload.category || 'fertilizer',
+                unit: cleanPayload.unit || 'kg',
+                purchasedQuantity: qty,
+                usedQuantity: 0,
+                recordedStock: qty,
+                lastUpdated: Date.now()
+              });
+            }
+            data.transactions.push({
+              id: txId,
+              date: cleanPayload.date || new Date().toISOString().split('T')[0],
+              timestamp: cleanPayload.timestamp || Date.now(),
+              itemName: cleanPayload.itemName,
+              category: cleanPayload.category || 'fertilizer',
+              transactionType: 'purchase',
+              quantity: qty,
+              unit: cleanPayload.unit || 'kg',
+              cost: cleanPayload.totalCost || 0,
+              refId: cleanPayload.id
+            });
+          }
+        } else if (op.entityType === 'activity' && parseFloat(cleanPayload.quantity) > 0 && cleanPayload.productName) {
+          const qty = parseFloat(cleanPayload.quantity) || 0;
+          const prodKey = cleanPayload.productName.toLowerCase();
+          const txId = `tx-act-${cleanPayload.id}`;
+          if (!data.transactions.some((t) => t.id === txId)) {
+            const invItem = data.inventory.find(
+              (i) => i.itemName.toLowerCase() === prodKey || prodKey.includes(i.itemName.toLowerCase()) || i.itemName.toLowerCase().includes(prodKey)
+            );
+            if (invItem) {
+              invItem.usedQuantity = +((invItem.usedQuantity || 0) + qty).toFixed(2);
+              invItem.recordedStock = Math.max(0, +((invItem.recordedStock || 0) - qty).toFixed(2));
+              invItem.lastUpdated = Date.now();
+            }
+            data.transactions.push({
+              id: txId,
+              date: cleanPayload.date || new Date().toISOString().split('T')[0],
+              timestamp: cleanPayload.timestamp || Date.now(),
+              itemName: cleanPayload.productName,
+              category: cleanPayload.activityType === 'fertilizer_application' ? 'fertilizer' : 'seeds',
+              transactionType: 'usage',
+              quantity: qty,
+              unit: cleanPayload.unit || 'kg',
+              refId: cleanPayload.id
+            });
+          }
+        }
+      }
+
       results.push({ opId: op.id, status: 'synced' });
     } catch (opErr) {
       results.push({ opId: op.id, status: 'error', reason: opErr.message });

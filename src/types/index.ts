@@ -106,15 +106,20 @@ export interface ConversationContext {
 
 export type MasterConversationState =
   | 'IDLE'
-  | 'AUDIO_INITIALIZATION'
+  | 'INITIALIZING_AUDIO'
+  | 'AUDIO_INITIALIZATION'   // alias kept for backward compat
   | 'LISTENING'
+  | 'SPEECH_DETECTED'
+  | 'FINALIZING_TRANSCRIPT'
   | 'PROCESSING'
   | 'UNDERSTANDING'
   | 'EXECUTING'
-  | 'SPEAKING'
-  | 'AUDIO_SETTLING'
   | 'WAITING_FOR_CLARIFICATION'
   | 'WAITING_FOR_CONFIRMATION'
+  | 'SPEAKING'
+  | 'AUDIO_SETTLING'
+  | 'OFFLINE'
+  | 'SYNCING'
   | 'INTERRUPTED'
   | 'ERROR';
 

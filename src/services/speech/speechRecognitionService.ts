@@ -24,6 +24,7 @@ interface WebkitSpeechRecognition extends EventTarget {
   onresult: (event: SpeechRecognitionEvent) => void;
   onerror: (event: SpeechRecognitionErrorEvent) => void;
   onend: (event: Event) => void;
+  onspeechstart?: (event: Event) => void;
   onspeechend?: (event: Event) => void;
   onaudioend?: (event: Event) => void;
 }
@@ -86,6 +87,8 @@ export class SpeechRecognitionService {
   private isListeningState(state: MasterConversationState): boolean {
     return (
       state === 'LISTENING' ||
+      state === 'SPEECH_DETECTED' ||
+      state === 'FINALIZING_TRANSCRIPT' ||
       state === 'WAITING_FOR_CONFIRMATION' ||
       state === 'WAITING_FOR_CLARIFICATION'
     );
@@ -157,7 +160,7 @@ export class SpeechRecognitionService {
       console.log(`[SpeechRecognition] onstart fired: session #${this.currentSessionId}, state: ${this.currentState}, isPaused: ${this.isPaused}`);
 
       // If recognition accidentally starts while assistant is processing or speaking, abort immediately!
-      if (!this.isSessionActive || this.isPaused || this.currentState !== 'LISTENING') {
+      if (!this.isSessionActive || this.isPaused || !this.isListeningState(this.currentState)) {
         console.warn(`[SpeechRecognition] Unauthorized start during state [${this.currentState}], aborting immediately.`);
         try {
           this.recognition?.abort();
@@ -169,22 +172,39 @@ export class SpeechRecognitionService {
       if (this.onStateChange) this.onStateChange('listening');
     };
 
+    this.recognition.onspeechstart = () => {
+      if (!this.isSessionActive || this.isPaused || !this.isListeningState(this.currentState)) return;
+      console.log('[SpeechRecognition] onspeechstart: farmer speech detected.');
+      if (this.onStateChange) this.onStateChange('transcribing');
+    };
+
+    this.recognition.onspeechend = () => {
+      if (!this.isSessionActive || this.isPaused || !this.isListeningState(this.currentState)) return;
+      console.log('[SpeechRecognition] onspeechend: farmer paused/stopped speaking.');
+      // If we already have a final transcript, allow a shorter settling window (1500ms) instead of cutting off mid-sentence
+      if (this.accumulatedFinalTranscript.trim().length > 0 && !this.currentInterimTranscript.trim()) {
+        this.resetSilenceTimer(1500);
+      }
+    };
+
     this.recognition.onresult = (event: SpeechRecognitionEvent) => {
       const activeSession = this.currentSessionId;
 
       // STALE/ECHO REJECTION GUARD:
       // Drop any audio recognized while state is PROCESSING, SPEAKING, or recognition is paused!
-      if (!this.isSessionActive || this.isPaused || this.currentState !== 'LISTENING') {
+      if (!this.isSessionActive || this.isPaused || !this.isListeningState(this.currentState)) {
         console.warn(`[SpeechRecognition] DROPPED audio event during ${this.currentState} (Session #${activeSession}, isPaused: ${this.isPaused}). Discarding speaker feedback.`);
         return;
       }
 
       let interim = '';
+      let hasNewFinal = false;
 
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const transcriptPart = event.results[i][0].transcript;
         if (event.results[i].isFinal) {
           this.accumulatedFinalTranscript += ' ' + transcriptPart;
+          hasNewFinal = true;
         } else {
           interim += transcriptPart;
         }
@@ -200,8 +220,8 @@ export class SpeechRecognitionService {
         this.onStateChange('transcribing');
       }
 
-      // Reset turn silence timer
-      this.resetSilenceTimer();
+      // Reset turn silence timer: 2500ms for natural pauses between words, or 1800ms if Web Speech marked isFinal with no interim
+      this.resetSilenceTimer(hasNewFinal && !interim.trim() ? 1800 : 2500);
     };
 
     this.recognition.onerror = (event: SpeechRecognitionErrorEvent) => {
@@ -255,16 +275,16 @@ export class SpeechRecognitionService {
     };
   }
 
-  private resetSilenceTimer(): void {
+  private resetSilenceTimer(durationMs: number = 2500): void {
     if (this.silenceTimer !== null) {
       window.clearTimeout(this.silenceTimer);
       this.silenceTimer = null;
     }
 
-    // When speaker pauses for 1200ms after speech, conclude current conversational turn
+    // When speaker pauses after speech, conclude current conversational turn
     this.silenceTimer = window.setTimeout(() => {
       this.finalizeTurn();
-    }, 1200);
+    }, durationMs);
   }
 
   private clearSilenceTimer(): void {
@@ -390,7 +410,7 @@ export class SpeechRecognitionService {
   }
 
   private safeStartRecognition(attempt = 1): void {
-    if (!this.recognition || !this.isSessionActive || this.isPaused || this.currentState !== 'LISTENING') {
+    if (!this.recognition || !this.isSessionActive || this.isPaused || !this.isListeningState(this.currentState)) {
       this.isRestarting = false;
       return;
     }
@@ -410,7 +430,7 @@ export class SpeechRecognitionService {
       }
       if (attempt < 4) {
         setTimeout(() => {
-          if (this.isSessionActive && !this.isPaused && this.currentState === 'LISTENING') {
+          if (this.isSessionActive && !this.isPaused && this.isListeningState(this.currentState)) {
             this.safeStartRecognition(attempt + 1);
           } else {
             this.isRestarting = false;
