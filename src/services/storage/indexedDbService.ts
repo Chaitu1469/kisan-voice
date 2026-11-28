@@ -125,6 +125,14 @@ export class IndexedDbService {
     const all = await db.getAll('history');
     return all.sort((a, b) => b.timestamp - a.timestamp).slice(0, limit);
   }
+
+  public async clearHistory(): Promise<void> {
+    const db = await this.dbPromise;
+    const tx = db.transaction('history', 'readwrite');
+    await tx.store.clear();
+    await tx.done;
+    console.log('[IndexedDB] Conversation history cleared.');
+  }
 }
 
 export const indexedDbService = new IndexedDbService();

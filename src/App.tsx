@@ -13,7 +13,10 @@ import {
   ChevronRight,
   BookOpen,
   HelpCircle,
-  Play
+  Play,
+  RotateCcw,
+  Trash2,
+  MessageSquare
 } from 'lucide-react';
 import {
   AgriculturalRecord,
@@ -86,7 +89,7 @@ export const App: React.FC = () => {
     new ConversationEngine('te', 'Andhra Pradesh', 'Guntur')
   );
 
-  // Subscribe to connectivity changes
+  // Subscribe to connectivity changes & load initial data
   useEffect(() => {
     const unsubscribe = connectivityService.subscribe((state) => {
       setConnectivity(state);
@@ -95,6 +98,16 @@ export const App: React.FC = () => {
     // Load initial packs for dashboard
     indexedDbService.getDownloadedPacks().then((packs) => {
       setDownloadedPacks(packs);
+    });
+
+    // Restore saved conversation history if any
+    indexedDbService.getRecentTurns().then((savedTurns) => {
+      if (savedTurns && savedTurns.length > 0) {
+        // Chronological order
+        const sorted = [...savedTurns].sort((a, b) => a.timestamp - b.timestamp);
+        sorted.forEach((t) => conversationEngineRef.current.addTurn(t));
+        setTurns(sorted);
+      }
     });
 
     return () => {
@@ -120,7 +133,7 @@ export const App: React.FC = () => {
 
   /**
    * Start Live Conversational Voicebot
-   * Tapping this initiates microphone capture, VAD, and real continuous voice turn-taking.
+   * Initiates continuous microphone capture, VAD, and speech turn-taking.
    */
   const handleStartConversation = async () => {
     setAudioState((prev) => ({
@@ -139,12 +152,12 @@ export const App: React.FC = () => {
             audioLevel: level
           }));
         },
-        // Speech detected callback (Voice Activity Detection)
+        // Speech detected callback (Voice Activity Detection & Barge-In)
         (level) => {
           setAudioState((prev) => {
-            // Check for Barge-in: If assistant is speaking and farmer speaks, interrupt immediately!
+            // Barge-In: If assistant is speaking and farmer speaks, interrupt immediately!
             if (prev.isSpeaking) {
-              console.log('Barge-in triggered by farmer voice! Cancelling assistant speech.');
+              console.log('[Barge-In] Farmer interrupted assistant speech. Cancelling audio playback.');
               speechSynthesisRef.current.cancel();
               return {
                 ...prev,
@@ -197,7 +210,7 @@ export const App: React.FC = () => {
 
       setActiveScreen('conversation');
 
-      // Greet farmer in selected language if conversation history is empty
+      // 3. Greet farmer if conversation history is empty — SYNCHRONIZED DISPLAY & SPEECH
       if (conversationEngineRef.current.getHistory().length === 0) {
         let greeting = '';
         if (currentLanguage === 'te') {
@@ -208,6 +221,20 @@ export const App: React.FC = () => {
           greeting = 'Hello! I am Kisan Voice, your agricultural assistant. Please tell me about your crop problem.';
         }
 
+        const greetingTurn: ConversationTurn = {
+          id: 'turn-' + Date.now(),
+          speaker: 'assistant',
+          text: greeting,
+          language: currentLanguage,
+          timestamp: Date.now()
+        };
+
+        // Add to engine and display on screen immediately
+        conversationEngineRef.current.addTurn(greetingTurn);
+        setTurns(conversationEngineRef.current.getHistory());
+        indexedDbService.saveTurn(greetingTurn);
+
+        // Speak the EXACT visible greeting aloud
         speakAssistantResponse(greeting);
       }
     } catch (err) {
@@ -224,7 +251,7 @@ export const App: React.FC = () => {
   /**
    * Process completed farmer turn
    */
-  const handleFarmerSpeechComplete = (farmerText: string) => {
+  const handleFarmerSpeechComplete = async (farmerText: string) => {
     setLiveInterimText('');
     setLiveFinalText('');
 
@@ -238,8 +265,18 @@ export const App: React.FC = () => {
     const isOfflineMode = !connectivity.isOnline;
     const response = conversationEngineRef.current.processFarmerTurn(farmerText, isOfflineMode);
 
-    // Update conversation turns in UI
-    setTurns(conversationEngineRef.current.getHistory());
+    // Save turns to IndexedDB for persistent storage
+    const history = conversationEngineRef.current.getHistory();
+    setTurns(history);
+
+    const latestTurn = history[history.length - 1];
+    if (latestTurn) {
+      indexedDbService.saveTurn(latestTurn);
+    }
+    const farmerTurn = history[history.length - 2];
+    if (farmerTurn) {
+      indexedDbService.saveTurn(farmerTurn);
+    }
 
     // If evidence was retrieved, save it
     if (response.retrievedEvidence) {
@@ -251,18 +288,20 @@ export const App: React.FC = () => {
       isProcessing: false
     }));
 
-    // Speak response aloud to the farmer
+    // Speak response aloud to the farmer (Visible text & Spoken audio 100% matched)
     speakAssistantResponse(response.responseText);
   };
 
   /**
-   * Speak Assistant response with natural Indic voice and barge-in support
+   * Speak Assistant response with natural Indic voice and barge-in support.
+   * Whatever is displayed is spoken in full.
    */
   const speakAssistantResponse = (text: string) => {
     setAudioState((prev) => ({
       ...prev,
       isSpeaking: true,
-      stateLabel: 'speaking'
+      stateLabel: 'speaking',
+      errorMessage: null
     }));
 
     speechSynthesisRef.current.speak(text, currentLanguage, {
@@ -274,7 +313,7 @@ export const App: React.FC = () => {
         }));
       },
       onEnd: () => {
-        // Automatically return to listening mode! Farmer doesn't need to press microphone again!
+        // Automatically return to listening mode! Farmer speaks next turn without pressing mic!
         setAudioState((prev) => ({
           ...prev,
           isSpeaking: false,
@@ -283,11 +322,19 @@ export const App: React.FC = () => {
         }));
       },
       onInterrupted: () => {
-        console.log('Assistant speech was interrupted by farmer');
+        console.log('[TTS] Assistant speech was interrupted by farmer');
         setAudioState((prev) => ({
           ...prev,
           isSpeaking: false,
           stateLabel: 'interrupted'
+        }));
+      },
+      onError: (errorMsg) => {
+        console.warn('[TTS] Speech synthesis notice:', errorMsg);
+        setAudioState((prev) => ({
+          ...prev,
+          isSpeaking: false,
+          errorMessage: 'Audio playback notice: Tap Replay to listen again.'
         }));
       }
     });
@@ -314,6 +361,42 @@ export const App: React.FC = () => {
     if (lastAssistantTurn) {
       speakAssistantResponse(lastAssistantTurn.text);
     }
+  };
+
+  /**
+   * Replay a specific turn
+   */
+  const handleReplaySpecificTurn = (text: string) => {
+    speakAssistantResponse(text);
+  };
+
+  /**
+   * Clear Chat History & Reset Agricultural Context
+   */
+  const handleClearChat = async () => {
+    // 1. Cancel speech synthesis immediately
+    speechSynthesisRef.current.cancel();
+
+    // 2. Reset conversation engine context and history
+    conversationEngineRef.current.resetContext();
+
+    // 3. Clear IndexedDB stored history
+    await indexedDbService.clearHistory();
+
+    // 4. Reset React state
+    setTurns([]);
+    setLiveInterimText('');
+    setLiveFinalText('');
+    setEvidenceRecord(null);
+
+    setAudioState((prev) => ({
+      ...prev,
+      isSpeaking: false,
+      isProcessing: false,
+      speechDetected: false,
+      stateLabel: prev.isListening ? 'listening' : 'idle',
+      errorMessage: null
+    }));
   };
 
   /**
@@ -380,9 +463,9 @@ export const App: React.FC = () => {
 
       {/* Main Home Screen */}
       {activeScreen === 'home' && (
-        <main className="flex-1 max-w-4xl w-full mx-auto p-4 sm:p-6 space-y-6">
+        <main className="flex-1 max-w-4xl w-full mx-auto p-3.5 sm:p-6 space-y-5">
           {/* Hero Voicebot Card */}
-          <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-emerald-900 via-emerald-800 to-emerald-950 text-white p-6 sm:p-8 shadow-xl shadow-emerald-950/20">
+          <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-emerald-900 via-emerald-800 to-emerald-950 text-white p-5 sm:p-8 shadow-xl shadow-emerald-950/20">
             {/* Background subtle decorative aura */}
             <div className="absolute top-0 right-0 -mt-12 -mr-12 w-64 h-64 rounded-full bg-emerald-500/15 blur-3xl pointer-events-none" />
             <div className="absolute bottom-0 left-0 -mb-12 -ml-12 w-64 h-64 rounded-full bg-amber-400/10 blur-3xl pointer-events-none" />
@@ -390,13 +473,11 @@ export const App: React.FC = () => {
             <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-6">
               <div className="space-y-3 max-w-xl">
                 <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-700/60 border border-emerald-500/30 text-emerald-200 text-xs font-semibold">
-                  <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-                  <span>
-                    {connectivity.isOnline ? 'Online + Offline Ready' : '100% Offline Mode Active'}
-                  </span>
+                  <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  <span>{connectivity.statusLabel}</span>
                 </div>
 
-                <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight font-serif leading-tight">
+                <h2 className="text-xl sm:text-3xl font-extrabold tracking-tight font-serif leading-tight">
                   {currentLanguage === 'te'
                     ? 'మీ వ్యవసాయ ప్రశ్నలను సహజంగా మాట్లాడండి'
                     : currentLanguage === 'hi'
@@ -404,12 +485,12 @@ export const App: React.FC = () => {
                     : 'Speak Naturally to Your Farm Voice Assistant'}
                 </h2>
 
-                <p className="text-sm text-emerald-100/90 leading-relaxed">
+                <p className="text-xs sm:text-sm text-emerald-100/90 leading-relaxed">
                   {currentLanguage === 'te'
-                    ? 'ప్రత్తి ఆకు పసుపు రంగు మారడం, వరి అగ్గితెగులు, మిరప ఆకుముడత వంటి సమస్యలను ఒకేసారి మాట్లాడండి. మా అసిస్టెంట్ మీతో సహజంగా సంభాషిస్తుంది.'
+                    ? 'మీరు "నమస్కారం" అని పలకరించవచ్చు లేదా ప్రత్తి, వరి, మిరప వంటి పంట సమస్యలను మాట్లాడవచ్చు. ఆటోమేటిక్ వినికిడి మరియు మాట్లాడే సదుపాయం కలదు.'
                     : currentLanguage === 'hi'
-                    ? 'कपास की पत्तियां पीली होना, धान का झुलसा या मिर्च का मुर्रा रोग — सिर्फ बोलें। इंटरनेट न होने पर भी यह ऑफलाइन काम करेगा।'
-                    : 'Discuss crop diseases, pests, fertilizer dosage, irrigation and soil health in real time without typing.'}
+                    ? 'आप "नमस्ते" कह सकते हैं या फसलों के रोग, कीट, खाद और पानी की समस्या बता सकते हैं। निरंतर बातचीत और स्वाभाविक आवाज़।'
+                    : 'Say "Hi", "Are you there?", or discuss crop diseases, pests, fertilizers, and weather. Continuous voice turn-taking with zero repeated clicks.'}
                 </p>
 
                 {/* Error Banner if any */}
@@ -420,17 +501,16 @@ export const App: React.FC = () => {
                 )}
               </div>
 
-              {/* Huge Start Conversation Call to Action */}
+              {/* Start Conversation Call to Action */}
               <div className="shrink-0 flex flex-col items-center">
                 <button
                   onClick={handleStartConversation}
-                  className="group relative flex items-center justify-center h-28 w-28 sm:h-32 sm:w-32 rounded-full bg-gradient-to-tr from-amber-400 via-amber-300 to-yellow-200 text-emerald-950 font-black shadow-2xl hover:scale-105 active:scale-95 transition-all duration-200"
+                  className="group relative flex items-center justify-center h-24 w-24 sm:h-32 sm:w-32 rounded-full bg-gradient-to-tr from-amber-400 via-amber-300 to-yellow-200 text-emerald-950 font-black shadow-2xl hover:scale-105 active:scale-95 transition-all duration-200"
                 >
-                  {/* Subtle pulsing rings around button */}
                   <span className="absolute inset-0 rounded-full bg-amber-400/40 animate-ping group-hover:opacity-75" />
                   <div className="relative flex flex-col items-center justify-center text-center p-2">
-                    <Mic className="w-9 h-9 text-emerald-900 mb-1 group-hover:scale-110 transition-transform" />
-                    <span className="text-xs font-black uppercase tracking-wider text-emerald-950 leading-tight">
+                    <Mic className="w-8 h-8 sm:w-9 sm:h-9 text-emerald-900 mb-0.5 group-hover:scale-110 transition-transform" />
+                    <span className="text-[11px] sm:text-xs font-black uppercase tracking-wider text-emerald-950 leading-tight">
                       {currentLanguage === 'te'
                         ? 'మాట్లాడండి'
                         : currentLanguage === 'hi'
@@ -439,12 +519,45 @@ export const App: React.FC = () => {
                     </span>
                   </div>
                 </button>
-                <span className="text-[11px] text-emerald-200/80 font-medium mt-2">
-                  Continuous Session • Barge-in Ready
+                <span className="text-[10px] sm:text-[11px] text-emerald-200/80 font-medium mt-2 text-center">
+                  Continuous Voice • Barge-in Active
                 </span>
               </div>
             </div>
           </div>
+
+          {/* Active Conversation Quick Access if previous turns exist */}
+          {turns.length > 0 && (
+            <div className="p-3.5 sm:p-4 rounded-2xl bg-white border border-emerald-200 shadow-xs flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="p-2 rounded-xl bg-emerald-100 text-emerald-800 shrink-0">
+                  <MessageSquare className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h4 className="text-xs font-bold text-emerald-950 truncate">
+                    Active Session: {turns.length} message(s)
+                  </h4>
+                  <p className="text-[11px] text-stone-500 truncate">
+                    Last: "{turns[turns.length - 1].text.slice(0, 50)}..."
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  onClick={handleClearChat}
+                  className="px-2.5 py-1.5 rounded-lg border border-stone-200 text-stone-600 hover:text-red-600 hover:bg-red-50 text-xs font-semibold transition"
+                >
+                  Clear
+                </button>
+                <button
+                  onClick={() => setActiveScreen('conversation')}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-bold transition shadow-xs"
+                >
+                  Resume
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Live Agro-Weather & Advisory Card */}
           <WeatherAdvisoryCard
@@ -454,23 +567,23 @@ export const App: React.FC = () => {
             isOnline={connectivity.isOnline}
           />
 
-          {/* Quick Sample Questions (Tap to start dialogue) */}
-          <div className="space-y-3">
+          {/* Quick Conversational & Agricultural Sample Prompts */}
+          <div className="space-y-2.5">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-emerald-950 uppercase tracking-wider flex items-center gap-1.5">
+              <h3 className="text-xs sm:text-sm font-bold text-emerald-950 uppercase tracking-wider flex items-center gap-1.5">
                 <HelpCircle className="w-4 h-4 text-emerald-700" />
                 <span>
                   {currentLanguage === 'te'
-                    ? 'రైతులు ఎక్కువగా అడిగే ప్రశ్నలు'
+                    ? 'రైతులు ఎక్కువగా మాట్లాడే అంశాలు'
                     : currentLanguage === 'hi'
-                    ? 'किसानों द्वारा पूछे जाने वाले प्रमुख सवाल'
-                    : 'Common Spoken Questions'}
+                    ? 'किसानों द्वारा पूछे जाने वाले सवाल व संवाद'
+                    : 'Natural Spoken Prompts'}
                 </span>
               </h3>
-              <span className="text-xs text-stone-500 font-medium">Tap any question to start</span>
+              <span className="text-[11px] text-stone-500 font-medium">Tap to speak</span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               {langInfo.sampleQuestions.map((q, idx) => (
                 <button
                   key={idx}
@@ -500,31 +613,31 @@ export const App: React.FC = () => {
           </div>
 
           {/* Offline Intelligence & Knowledge Pack Banner */}
-          <div className="p-4 rounded-2xl bg-white border border-stone-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+          <div className="p-3.5 sm:p-4 rounded-2xl bg-white border border-stone-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
             <div className="flex items-center gap-3">
-              <div className="p-3 rounded-xl bg-emerald-100 text-emerald-800 shrink-0">
-                <Database className="w-5 h-5" />
+              <div className="p-2.5 sm:p-3 rounded-xl bg-emerald-100 text-emerald-800 shrink-0">
+                <Database className="w-4 h-4 sm:w-5 sm:h-5" />
               </div>
               <div>
                 <h4 className="text-xs font-bold text-emerald-950">
                   Offline Agricultural Intelligence
                 </h4>
                 <p className="text-xs text-stone-600">
-                  {downloadedPacks.length} knowledge pack(s) installed on this device. Works in remote fields with zero network.
+                  {downloadedPacks.length} knowledge pack(s) installed on this device. Fully functional without internet.
                 </p>
               </div>
             </div>
 
             <button
               onClick={() => setIsPacksModalOpen(true)}
-              className="px-3.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-bold text-xs border border-emerald-200 shrink-0 transition"
+              className="px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-bold text-xs border border-emerald-200 shrink-0 transition"
             >
               Manage Packs ({downloadedPacks.length})
             </button>
           </div>
 
           {/* Government Helpline Referral */}
-          <div className="p-3.5 rounded-2xl bg-amber-50/80 border border-amber-200/80 flex items-center justify-between text-xs text-amber-950">
+          <div className="p-3.5 rounded-2xl bg-amber-50/80 border border-amber-200/80 flex items-center justify-between text-xs text-amber-950 gap-2">
             <div className="flex items-center gap-2">
               <PhoneCall className="w-4 h-4 text-amber-800 shrink-0" />
               <span>
@@ -533,7 +646,7 @@ export const App: React.FC = () => {
             </div>
             <a
               href="tel:18001801551"
-              className="font-bold text-amber-900 hover:underline shrink-0"
+              className="font-bold text-amber-900 hover:underline shrink-0 text-xs"
             >
               Call 1800-180-1551
             </a>
@@ -553,6 +666,8 @@ export const App: React.FC = () => {
           onToggleMute={handleToggleMute}
           onStopSpeaking={handleStopSpeaking}
           onReplayLastResponse={handleReplayLastResponse}
+          onReplaySpecificTurn={handleReplaySpecificTurn}
+          onClearChat={handleClearChat}
           onEndConversation={handleEndConversation}
           onViewEvidence={(record) => setEvidenceRecord(record)}
           onDirectAnswer={(text) => handleFarmerSpeechComplete(text)}

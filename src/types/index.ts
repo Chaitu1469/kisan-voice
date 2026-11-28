@@ -182,9 +182,31 @@ export interface WeatherData {
   source: string;
 }
 
+export type ConnectivityStatus =
+  | 'online'
+  | 'connecting'
+  | 'limited'
+  | 'offline'
+  | 'server_unavailable';
+
 export interface ConnectivityState {
+  status: ConnectivityStatus;
   isOnline: boolean;
   isChecking: boolean;
   lastChecked: string;
   apiServerReachable: boolean;
+  internetReachable: boolean;
+  statusLabel: string;
+  statusDetails?: string;
 }
+
+export type ConversationIntent =
+  | 'greeting'
+  | 'presence'
+  | 'identity'
+  | 'help'
+  | 'gratitude'
+  | 'agricultural'
+  | 'clarification'
+  | 'unclear';
+
