@@ -22,9 +22,11 @@ import {
   AgriculturalRecord,
   AudioState,
   ConnectivityState,
+  ConversationState,
   ConversationTurn,
   KnowledgePack,
-  LanguageCode
+  LanguageCode,
+  MasterConversationState
 } from './types';
 import { Header } from './components/Header';
 import { LiveConversation } from './components/LiveConversation';
@@ -64,8 +66,9 @@ export const App: React.FC = () => {
     connectivityService.getState()
   );
 
-  // Audio & Conversation State
+  // Audio & Master Conversation State Machine
   const [audioState, setAudioState] = useState<AudioState>({
+    masterState: 'IDLE',
     isListening: false,
     isSpeaking: false,
     isProcessing: false,
@@ -81,14 +84,55 @@ export const App: React.FC = () => {
   const [liveFinalText, setLiveFinalText] = useState<string>('');
   const [downloadedPacks, setDownloadedPacks] = useState<KnowledgePack[]>([]);
 
-  // Service instances
+  // Service instances & State Machine Tracking Refs
   const audioManagerRef = useRef<AudioManager>(new AudioManager());
   const speechRecognitionRef = useRef<SpeechRecognitionService>(new SpeechRecognitionService());
   const speechSynthesisRef = useRef<SpeechSynthesisService>(new SpeechSynthesisService());
   const conversationEngineRef = useRef<ConversationEngine>(
     new ConversationEngine('te', 'Andhra Pradesh', 'Guntur')
   );
-  const speechStartTimeRef = useRef<number>(0);
+  const conversationMasterStateRef = useRef<MasterConversationState>('IDLE');
+  const isSessionActiveRef = useRef<boolean>(false);
+  const isProcessingTurnRef = useRef<boolean>(false);
+  const settlingTimerRef = useRef<number | null>(null);
+
+  /**
+   * Centralized Conversation State Transition Engine:
+   * Enforces strict half-duplex turn-taking across:
+   * IDLE -> LISTENING -> PROCESSING -> SPEAKING -> (Settling) -> LISTENING
+   */
+  const transitionState = (nextState: MasterConversationState, reason: string = '') => {
+    const prevState = conversationMasterStateRef.current;
+    conversationMasterStateRef.current = nextState;
+    console.log(`[ConversationStateMachine] STATE: ${prevState} -> ${nextState} | Reason: "${reason}"`);
+
+    // Synchronize speech recognition engine state
+    speechRecognitionRef.current.setState(nextState);
+
+    // Synchronize UI AudioState
+    setAudioState((prev) => {
+      const isListening = nextState === 'LISTENING';
+      const isSpeaking = nextState === 'SPEAKING';
+      const isProcessing = nextState === 'PROCESSING';
+
+      let label: ConversationState = 'idle';
+      if (nextState === 'LISTENING') label = 'listening';
+      else if (nextState === 'PROCESSING') label = 'processing';
+      else if (nextState === 'SPEAKING') label = 'speaking';
+      else if (nextState === 'INTERRUPTED') label = 'interrupted';
+      else if (nextState === 'ERROR') label = 'error';
+
+      return {
+        ...prev,
+        masterState: nextState,
+        isListening,
+        isSpeaking,
+        isProcessing,
+        stateLabel: label,
+        errorMessage: nextState === 'ERROR' ? prev.errorMessage : null
+      };
+    });
+  };
 
   // Subscribe to connectivity changes & load initial data
   useEffect(() => {
@@ -113,6 +157,9 @@ export const App: React.FC = () => {
 
     return () => {
       unsubscribe();
+      if (settlingTimerRef.current) {
+        clearTimeout(settlingTimerRef.current);
+      }
       audioManagerRef.current.stop();
       speechRecognitionRef.current.stop();
       speechSynthesisRef.current.cancel();
@@ -134,9 +181,16 @@ export const App: React.FC = () => {
 
   /**
    * Start Live Conversational Voicebot
-   * Initiates continuous microphone capture, VAD, and speech turn-taking.
+   * Initiates continuous microphone capture, VAD, and controlled speech turn-taking.
    */
   const handleStartConversation = async () => {
+    console.log('[TurnManager] Starting conversation session...');
+    isSessionActiveRef.current = true;
+    if (settlingTimerRef.current) {
+      clearTimeout(settlingTimerRef.current);
+      settlingTimerRef.current = null;
+    }
+
     // 0. Unlock browser audio during explicit user interaction
     await speechSynthesisRef.current.unlockAudio();
 
@@ -147,7 +201,7 @@ export const App: React.FC = () => {
     }));
 
     try {
-      // 1. Initialize real microphone capture and VAD
+      // 1. Initialize real microphone capture and VAD with hardware echo cancellation
       await audioManagerRef.current.start(
         // Audio level callback (0-100) for real visualizer
         (level) => {
@@ -156,69 +210,52 @@ export const App: React.FC = () => {
             audioLevel: level
           }));
         },
-        // Speech detected callback (Voice Activity Detection & Barge-In)
+        // Speech detected callback (Voice Activity Detection)
         (level) => {
-          setAudioState((prev) => {
-            // Barge-In: If assistant is speaking and farmer speaks, check acoustic bleed
-            if (prev.isSpeaking) {
-              const elapsed = Date.now() - speechStartTimeRef.current;
-              // Ignore acoustic bleed: Only allow interruption if speech has been playing for at least 1200ms
-              // AND sound level is high (> 70) indicating deliberate farmer speech
-              if (elapsed > 1200 && level > 70) {
-                console.log('[Barge-In] Farmer deliberate speech detected. Stopping assistant speech.');
-                speechSynthesisRef.current.cancel();
-                speechRecognitionRef.current.resumeRecognition();
-                return {
-                  ...prev,
-                  isSpeaking: false,
-                  speechDetected: true,
-                  stateLabel: 'interrupted'
-                };
-              }
-              return prev; // Ignore speaker acoustic bleed
-            }
-            return {
-              ...prev,
-              speechDetected: true,
-              stateLabel: 'speech_detected'
-            };
-          });
+          // Strictly ignore VAD triggers unless machine is in LISTENING state
+          if (conversationMasterStateRef.current !== 'LISTENING') {
+            return;
+          }
+          setAudioState((prev) => ({
+            ...prev,
+            speechDetected: true,
+            stateLabel: 'speech_detected'
+          }));
         }
       );
 
       // 2. Start continuous speech recognition in the selected language
       speechRecognitionRef.current.start(currentLanguage, {
         onTranscriptUpdate: (interim, finalSoFar) => {
-          setLiveInterimText(interim);
-          setLiveFinalText(finalSoFar);
+          if (conversationMasterStateRef.current === 'LISTENING') {
+            setLiveInterimText(interim);
+            setLiveFinalText(finalSoFar);
+          }
         },
         onTurnComplete: (fullText) => {
           handleFarmerSpeechComplete(fullText);
         },
         onError: (errMessage, isFatal) => {
           if (isFatal) {
+            transitionState('ERROR', `stt_fatal_error: ${errMessage}`);
             setAudioState((prev) => ({
               ...prev,
-              errorMessage: errMessage,
-              stateLabel: 'error'
+              errorMessage: errMessage
             }));
           }
         },
         onStateChange: (state) => {
-          setAudioState((prev) => ({
-            ...prev,
-            stateLabel: state === 'listening' ? 'listening' : state === 'transcribing' ? 'transcribing' : prev.stateLabel,
-            isListening: state === 'listening' || state === 'transcribing'
-          }));
+          if (conversationMasterStateRef.current === 'LISTENING') {
+            setAudioState((prev) => ({
+              ...prev,
+              stateLabel: state === 'listening' ? 'listening' : state === 'transcribing' ? 'transcribing' : prev.stateLabel,
+              isListening: true
+            }));
+          }
         }
       });
 
-      setAudioState((prev) => ({
-        ...prev,
-        isListening: true,
-        stateLabel: 'listening'
-      }));
-
+      transitionState('LISTENING', 'session_started');
       setActiveScreen('conversation');
 
       // 3. Greet farmer if conversation history is empty — SYNCHRONIZED DISPLAY & SPEECH
@@ -233,7 +270,7 @@ export const App: React.FC = () => {
         }
 
         const greetingTurn: ConversationTurn = {
-          id: 'turn-' + Date.now(),
+          id: 'turn-assistant-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
           speaker: 'assistant',
           text: greeting,
           language: currentLanguage,
@@ -249,7 +286,8 @@ export const App: React.FC = () => {
         speakAssistantResponse(greeting);
       }
     } catch (err) {
-      console.error('Failed to start conversation session:', err);
+      console.error('[TurnManager] Failed to start conversation session:', err);
+      transitionState('ERROR', 'mic_permission_denied');
       setAudioState((prev) => ({
         ...prev,
         isListening: false,
@@ -260,102 +298,131 @@ export const App: React.FC = () => {
   };
 
   /**
-   * Process completed farmer turn
+   * Process completed farmer turn:
+   * Enforces half-duplex sequence:
+   * 1. Check duplicate/in-progress guard
+   * 2. Immediately transition to PROCESSING
+   * 3. Mute hardware mic and pause STT
+   * 4. Generate AI response
+   * 5. Transition to SPEAKING and play audio
    */
   const handleFarmerSpeechComplete = async (farmerText: string) => {
+    // Guard against simultaneous or illegal state processing
+    if (
+      isProcessingTurnRef.current ||
+      conversationMasterStateRef.current === 'PROCESSING' ||
+      conversationMasterStateRef.current === 'SPEAKING'
+    ) {
+      console.warn(`[TurnManager] Dropped speech complete call: state=${conversationMasterStateRef.current}, inProgress=${isProcessingTurnRef.current}`);
+      return;
+    }
+
+    isProcessingTurnRef.current = true;
+    console.log(`[TurnManager] Farmer speech turn finalized: "${farmerText}"`);
+
+    // 1. Transition to PROCESSING & isolate microphone immediately
+    transitionState('PROCESSING', 'farmer_turn_complete');
+    audioManagerRef.current.setMicrophoneEnabled(false);
+    speechRecognitionRef.current.pauseRecognition('processing_turn');
     setLiveInterimText('');
     setLiveFinalText('');
 
-    setAudioState((prev) => ({
-      ...prev,
-      isProcessing: true,
-      stateLabel: 'processing'
-    }));
+    // 2. Create and store farmer turn with unique ID & explicit 'farmer' role
+    const farmerTurn: ConversationTurn = {
+      id: 'turn-farmer-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+      speaker: 'farmer',
+      text: farmerText,
+      language: currentLanguage,
+      timestamp: Date.now()
+    };
+    conversationEngineRef.current.addTurn(farmerTurn);
+    indexedDbService.saveTurn(farmerTurn);
 
-    // Process through conversation intelligence engine
+    // 3. Process through conversation intelligence engine
     const isOfflineMode = !connectivity.isOnline;
     const response = conversationEngineRef.current.processFarmerTurn(farmerText, isOfflineMode);
 
-    // Save turns to IndexedDB for persistent storage
+    // 4. Create and store assistant turn with unique ID & explicit 'assistant' role
+    const assistantTurn: ConversationTurn = {
+      id: 'turn-assistant-' + (Date.now() + 1) + '-' + Math.random().toString(36).slice(2, 6),
+      speaker: 'assistant',
+      text: response.responseText,
+      language: currentLanguage,
+      timestamp: Date.now() + 1,
+      retrievedEvidence: response.retrievedEvidence
+    };
+    conversationEngineRef.current.addTurn(assistantTurn);
+    indexedDbService.saveTurn(assistantTurn);
+
     const history = conversationEngineRef.current.getHistory();
     setTurns(history);
 
-    const latestTurn = history[history.length - 1];
-    if (latestTurn) {
-      indexedDbService.saveTurn(latestTurn);
-    }
-    const farmerTurn = history[history.length - 2];
-    if (farmerTurn) {
-      indexedDbService.saveTurn(farmerTurn);
-    }
-
-    // If evidence was retrieved, save it
     if (response.retrievedEvidence) {
       setEvidenceRecord(response.retrievedEvidence);
     }
 
-    setAudioState((prev) => ({
-      ...prev,
-      isProcessing: false
-    }));
+    isProcessingTurnRef.current = false;
 
-    // Speak response aloud to the farmer (Visible text & Spoken audio 100% matched)
+    // 5. Speak response aloud with half-duplex turn-taking
     speakAssistantResponse(response.responseText);
   };
 
   /**
-   * Speak Assistant response with natural Indic voice and barge-in support.
-   * Whatever is displayed is spoken in full.
+   * Speak Assistant response with half-duplex turn protection:
+   * 1. Transitions to SPEAKING
+   * 2. Mutes microphone hardware tracks and pauses STT
+   * 3. Registers assistant text in echo filter
+   * 4. On audio playback finish, waits 400ms settling delay
+   * 5. Unmutes mic, starts fresh STT session, transitions to LISTENING
    */
   const speakAssistantResponse = (text: string) => {
-    // 1. Temporarily pause speech recognition so it does not capture assistant voice
-    speechRecognitionRef.current.pauseRecognition();
-
-    setAudioState((prev) => ({
-      ...prev,
-      isSpeaking: true,
-      stateLabel: 'speaking',
-      errorMessage: null
-    }));
-
-    speechStartTimeRef.current = Date.now();
+    // 1. Set state to SPEAKING & ensure STT and mic are muted
+    transitionState('SPEAKING', 'start_assistant_speech');
+    audioManagerRef.current.setMicrophoneEnabled(false);
+    speechRecognitionRef.current.pauseRecognition('assistant_speaking');
+    speechRecognitionRef.current.registerAssistantResponse(text);
 
     speechSynthesisRef.current.speak(text, currentLanguage, {
       onStart: () => {
-        speechStartTimeRef.current = Date.now();
-        setAudioState((prev) => ({
-          ...prev,
-          isSpeaking: true,
-          stateLabel: 'speaking'
-        }));
+        transitionState('SPEAKING', 'tts_started');
+        audioManagerRef.current.setMicrophoneEnabled(false);
       },
       onEnd: () => {
-        // Automatically return to listening mode! Farmer speaks next turn without pressing mic!
-        speechRecognitionRef.current.resumeRecognition();
-        setAudioState((prev) => ({
-          ...prev,
-          isSpeaking: false,
-          isListening: true,
-          stateLabel: 'listening'
-        }));
+        console.log('[TurnManager] Assistant TTS finished. Audio settling delay (400ms)...');
+        // Clear any previous settling timer
+        if (settlingTimerRef.current) {
+          clearTimeout(settlingTimerRef.current);
+          settlingTimerRef.current = null;
+        }
+
+        // 400ms audio-settling delay to allow room reverb to completely decay
+        settlingTimerRef.current = window.setTimeout(() => {
+          if (!isSessionActiveRef.current) return;
+          audioManagerRef.current.setMicrophoneEnabled(true);
+          speechRecognitionRef.current.resumeRecognition('settled_listening');
+          transitionState('LISTENING', 'audio_settled_resumed_listening');
+          console.log('[TurnManager] Audio settled. Returned to LISTENING for next farmer turn.');
+        }, 400);
       },
       onInterrupted: () => {
-        console.log('[TTS] Assistant speech was interrupted by farmer');
-        speechRecognitionRef.current.resumeRecognition();
-        setAudioState((prev) => ({
-          ...prev,
-          isSpeaking: false,
-          stateLabel: 'interrupted'
-        }));
+        console.log('[TurnManager] Assistant speech was cancelled/interrupted.');
+        if (settlingTimerRef.current) {
+          clearTimeout(settlingTimerRef.current);
+          settlingTimerRef.current = null;
+        }
+        audioManagerRef.current.setMicrophoneEnabled(true);
+        speechRecognitionRef.current.resumeRecognition('interrupted_resumed');
+        transitionState('LISTENING', 'interrupted_resumed_listening');
       },
       onError: (errorMsg) => {
-        console.warn('[TTS] Speech synthesis notice:', errorMsg);
-        speechRecognitionRef.current.resumeRecognition();
-        setAudioState((prev) => ({
-          ...prev,
-          isSpeaking: false,
-          errorMessage: 'Audio playback notice: Tap Replay to listen again.'
-        }));
+        console.warn('[TurnManager] Speech synthesis notice:', errorMsg);
+        if (settlingTimerRef.current) {
+          clearTimeout(settlingTimerRef.current);
+          settlingTimerRef.current = null;
+        }
+        audioManagerRef.current.setMicrophoneEnabled(true);
+        speechRecognitionRef.current.resumeRecognition('tts_error_resumed');
+        transitionState('LISTENING', 'tts_error_resumed_listening');
       }
     });
   };
@@ -364,14 +431,14 @@ export const App: React.FC = () => {
    * Manual Barge-in: Farmer taps "Stop Speaking"
    */
   const handleStopSpeaking = () => {
+    if (settlingTimerRef.current) {
+      clearTimeout(settlingTimerRef.current);
+      settlingTimerRef.current = null;
+    }
     speechSynthesisRef.current.cancel();
-    speechRecognitionRef.current.resumeRecognition();
-    setAudioState((prev) => ({
-      ...prev,
-      isSpeaking: false,
-      isListening: true,
-      stateLabel: 'listening'
-    }));
+    audioManagerRef.current.setMicrophoneEnabled(true);
+    speechRecognitionRef.current.resumeRecognition('manual_stop_speaking');
+    transitionState('LISTENING', 'manual_stop_speaking');
   };
 
   /**
@@ -397,6 +464,11 @@ export const App: React.FC = () => {
    * Clear Chat History & Reset Agricultural Context
    */
   const handleClearChat = async () => {
+    if (settlingTimerRef.current) {
+      clearTimeout(settlingTimerRef.current);
+      settlingTimerRef.current = null;
+    }
+
     // 1. Cancel speech synthesis immediately
     speechSynthesisRef.current.cancel();
 
@@ -412,14 +484,7 @@ export const App: React.FC = () => {
     setLiveFinalText('');
     setEvidenceRecord(null);
 
-    setAudioState((prev) => ({
-      ...prev,
-      isSpeaking: false,
-      isProcessing: false,
-      speechDetected: false,
-      stateLabel: prev.isListening ? 'listening' : 'idle',
-      errorMessage: null
-    }));
+    transitionState(isSessionActiveRef.current ? 'LISTENING' : 'IDLE', 'clear_chat');
   };
 
   /**
@@ -428,15 +493,19 @@ export const App: React.FC = () => {
   const handleToggleMute = () => {
     const nextMuted = !audioState.isMuted;
     if (nextMuted) {
-      speechRecognitionRef.current.pauseRecognition();
+      audioManagerRef.current.setMicrophoneEnabled(false);
+      speechRecognitionRef.current.pauseRecognition('user_muted');
     } else {
-      speechRecognitionRef.current.resumeRecognition();
+      audioManagerRef.current.setMicrophoneEnabled(true);
+      if (conversationMasterStateRef.current === 'LISTENING') {
+        speechRecognitionRef.current.resumeRecognition('user_unmuted');
+      }
     }
 
     setAudioState((prev) => ({
       ...prev,
       isMuted: nextMuted,
-      stateLabel: nextMuted ? 'muted' : 'listening'
+      stateLabel: nextMuted ? 'muted' : prev.stateLabel
     }));
   };
 
@@ -445,20 +514,18 @@ export const App: React.FC = () => {
    * Shuts down microphone tracks, releases AudioContext, stops recognition, cancels speech.
    */
   const handleEndConversation = () => {
+    if (settlingTimerRef.current) {
+      clearTimeout(settlingTimerRef.current);
+      settlingTimerRef.current = null;
+    }
+    isSessionActiveRef.current = false;
+    isProcessingTurnRef.current = false;
+
     audioManagerRef.current.stop();
     speechRecognitionRef.current.stop();
     speechSynthesisRef.current.cancel();
 
-    setAudioState({
-      isListening: false,
-      isSpeaking: false,
-      isProcessing: false,
-      isMuted: false,
-      speechDetected: false,
-      stateLabel: 'idle',
-      errorMessage: null,
-      audioLevel: 0
-    });
+    transitionState('IDLE', 'user_ended_conversation');
 
     setLiveInterimText('');
     setLiveFinalText('');
@@ -543,7 +610,7 @@ export const App: React.FC = () => {
                   </div>
                 </button>
                 <span className="text-[10px] sm:text-[11px] text-emerald-200/80 font-medium mt-2 text-center">
-                  Continuous Voice • Barge-in Active
+                  Controlled Turn-Taking • Echo Isolation Active
                 </span>
               </div>
             </div>

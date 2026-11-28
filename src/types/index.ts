@@ -104,6 +104,14 @@ export interface ConversationContext {
   turnCount: number;
 }
 
+export type MasterConversationState =
+  | 'IDLE'
+  | 'LISTENING'
+  | 'PROCESSING'
+  | 'SPEAKING'
+  | 'INTERRUPTED'
+  | 'ERROR';
+
 export type ConversationState =
   | 'idle'
   | 'requesting_permission'
@@ -123,6 +131,7 @@ export type ConversationState =
   | 'ended';
 
 export interface AudioState {
+  masterState: MasterConversationState;
   isListening: boolean;
   isSpeaking: boolean;
   isProcessing: boolean;
