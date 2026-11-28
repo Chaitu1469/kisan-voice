@@ -7,7 +7,8 @@ import {
   Database,
   Settings,
   RefreshCw,
-  AlertCircle
+  AlertCircle,
+  Tractor
 } from 'lucide-react';
 import { ConnectivityState, LanguageCode } from '../types';
 import { getLanguageInfo } from '../data/languages';
@@ -21,6 +22,7 @@ interface HeaderProps {
   onOpenLocationModal: () => void;
   onOpenPacksModal: () => void;
   onOpenSettingsModal: () => void;
+  onOpenFarmDashboardModal: () => void;
   onToggleSimulatedOffline: () => void;
 }
 
@@ -33,6 +35,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenLocationModal,
   onOpenPacksModal,
   onOpenSettingsModal,
+  onOpenFarmDashboardModal,
   onToggleSimulatedOffline
 }) => {
   const langInfo = getLanguageInfo(currentLanguage);
@@ -144,6 +147,22 @@ export const Header: React.FC<HeaderProps> = ({
           >
             {badge.icon}
             <span>{badge.text}</span>
+          </button>
+
+          {/* Farm Dashboard Button */}
+          <button
+            onClick={onOpenFarmDashboardModal}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-bold transition shadow-xs"
+            title="Open Farm Manager Dashboard"
+          >
+            <Tractor className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+            <span className="hidden sm:inline">
+              {currentLanguage === 'te'
+                ? 'ఫామ్ మేనేజర్'
+                : currentLanguage === 'hi'
+                ? 'फार्म मैनेजर'
+                : 'Farm Manager'}
+            </span>
           </button>
 
           {/* Settings */}

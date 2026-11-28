@@ -16,7 +16,8 @@ import {
   Play,
   RotateCcw,
   Trash2,
-  MessageSquare
+  MessageSquare,
+  Tractor
 } from 'lucide-react';
 import {
   AgriculturalRecord,
@@ -36,6 +37,7 @@ import { StateDistrictSelector } from './components/StateDistrictSelector';
 import { LanguageModal } from './components/LanguageModal';
 import { SettingsModal } from './components/SettingsModal';
 import { WeatherAdvisoryCard } from './components/WeatherAdvisoryCard';
+import { FarmDashboardModal } from './components/FarmDashboardModal';
 import { AudioManager } from './services/audio/audioManager';
 import { SpeechRecognitionService } from './services/speech/speechRecognitionService';
 import { SpeechSynthesisService } from './services/tts/speechSynthesisService';
@@ -59,6 +61,7 @@ export const App: React.FC = () => {
   const [isLocationModalOpen, setIsLocationModalOpen] = useState(false);
   const [isPacksModalOpen, setIsPacksModalOpen] = useState(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
+  const [isFarmDashboardOpen, setIsFarmDashboardOpen] = useState(false);
   const [evidenceRecord, setEvidenceRecord] = useState<AgriculturalRecord | null>(null);
 
   // Connectivity
@@ -546,6 +549,7 @@ export const App: React.FC = () => {
         onOpenLocationModal={() => setIsLocationModalOpen(true)}
         onOpenPacksModal={() => setIsPacksModalOpen(true)}
         onOpenSettingsModal={() => setIsSettingsModalOpen(true)}
+        onOpenFarmDashboardModal={() => setIsFarmDashboardOpen(true)}
         onToggleSimulatedOffline={() => {
           connectivityService.toggleSimulatedOffline();
         }}
@@ -648,6 +652,52 @@ export const App: React.FC = () => {
               </div>
             </div>
           )}
+
+          {/* Farm Manager & Voice Diary Quick Card */}
+          <div className="p-4 rounded-2xl bg-gradient-to-r from-amber-500/10 via-emerald-500/10 to-teal-500/10 border border-emerald-300/80 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="p-3 rounded-2xl bg-emerald-800 text-amber-300 shadow-xs shrink-0">
+                <Tractor className="w-5 h-5" />
+              </div>
+              <div>
+                <h4 className="text-xs sm:text-sm font-extrabold text-emerald-950 flex items-center gap-1.5">
+                  <span>
+                    {currentLanguage === 'te'
+                      ? 'వ్యక్తిగత ఫామ్ మేనేజర్ & వాయిస్ డైరీ'
+                      : currentLanguage === 'hi'
+                      ? 'व्यक्तिगत फार्म मैनेजर एवं वॉयस डायरी'
+                      : 'Personal Farm Manager & Voice Diary'}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                    ICAR Verified
+                  </span>
+                </h4>
+                <p className="text-xs text-stone-600 mt-0.5">
+                  {currentLanguage === 'te'
+                    ? 'ఎకరా లెక్కలు, పంట ప్రణాళిక, విత్తనాలు, ఎరువుల ఖర్చులు, నిల్వలను మాటలతోనే నిర్వహించండి.'
+                    : currentLanguage === 'hi'
+                    ? 'जमीन, फसल योजना, बीज-खाद की खरीद, दैनिक उपयोग, खर्च और शेष स्टॉक की बोलकर निगरानी करें।'
+                    : 'Track land acres, crop plan, seed & fertilizer usage, expenses and remaining inventory by voice.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                onClick={() => setIsFarmDashboardOpen(true)}
+                className="px-3.5 py-2 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white font-bold text-xs shadow-xs transition flex items-center gap-1.5"
+              >
+                <Tractor className="w-3.5 h-3.5 text-amber-300" />
+                <span>
+                  {currentLanguage === 'te'
+                    ? 'ఫామ్ రికార్డులు'
+                    : currentLanguage === 'hi'
+                    ? 'फार्म रिकॉर्ड्स'
+                    : 'Open Farm Manager'}
+                </span>
+              </button>
+            </div>
+          </div>
 
           {/* Live Agro-Weather & Advisory Card */}
           <WeatherAdvisoryCard
@@ -809,6 +859,20 @@ export const App: React.FC = () => {
           record={evidenceRecord}
           language={currentLanguage}
           onClose={() => setEvidenceRecord(null)}
+        />
+      )}
+
+      {isFarmDashboardOpen && (
+        <FarmDashboardModal
+          language={currentLanguage}
+          onVoiceQuery={async (text) => {
+            setIsFarmDashboardOpen(false);
+            await handleStartConversation();
+            setTimeout(() => {
+              handleFarmerSpeechComplete(text);
+            }, 400);
+          }}
+          onClose={() => setIsFarmDashboardOpen(false)}
         />
       )}
     </div>

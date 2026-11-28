@@ -217,5 +217,241 @@ export type ConversationIntent =
   | 'gratitude'
   | 'agricultural'
   | 'clarification'
+  | 'farm_registration'
+  | 'crop_planning'
+  | 'purchase_record'
+  | 'activity_record'
+  | 'inventory_query'
+  | 'expense_query'
+  | 'plan_evaluation'
+  | 'next_steps_query'
+  | 'farm_summary_query'
+  | 'farm_record_correction'
   | 'unclear';
+
+// ==========================================
+// FARM MANAGEMENT & INTELLIGENCE DATA MODELS
+// ==========================================
+
+export type LandUnit = 'acres' | 'hectares' | 'cents' | 'bigha' | 'guntha';
+
+export type IrrigationSource = 
+  | 'borewell' 
+  | 'canal' 
+  | 'drip' 
+  | 'sprinkler' 
+  | 'rainfed' 
+  | 'well';
+
+export type FarmingMethod = 
+  | 'conventional' 
+  | 'organic' 
+  | 'natural' 
+  | 'integrated';
+
+export type InputCategory =
+  | 'seeds'
+  | 'fertilizer'
+  | 'manure'
+  | 'pesticide'
+  | 'irrigation'
+  | 'labour'
+  | 'equipment'
+  | 'fuel'
+  | 'land_prep'
+  | 'harvesting'
+  | 'other';
+
+export interface Farm {
+  id: string;
+  name: string;
+  totalArea: number;
+  areaUnit: LandUnit;
+  state: string;
+  district: string;
+  mandal?: string;
+  village?: string;
+  soilType?: string;
+  irrigationSource: IrrigationSource;
+  waterAvailability?: string;
+  farmingMethod?: FarmingMethod;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface Field {
+  id: string;
+  farmId: string;
+  name: string;
+  area: number;
+  areaUnit: LandUnit;
+  currentCrop: string;
+  cropVariety?: string;
+  season: 'Kharif' | 'Rabi' | 'Zaid' | 'Annual';
+  sowingDate?: string;
+  soilType?: string;
+  createdAt: number;
+}
+
+export interface CropPlanInputRequirement {
+  category: InputCategory;
+  name: string;
+  quantityPerAcre: number;
+  totalEstimated: number;
+  unit: string;
+  timing: string;
+  notes?: string;
+}
+
+export interface CropPlanStage {
+  stageNumber: number;
+  name: { en: string; te: string; hi: string };
+  daysFromSowing: string; // e.g. "0-15", "15-40", "40-75"
+  milestones: { en: string[]; te: string[]; hi: string[] };
+  tasks: { en: string[]; te: string[]; hi: string[] };
+  status: 'completed' | 'in_progress' | 'pending' | 'overdue';
+}
+
+export interface CropPlan {
+  id: string;
+  farmId: string;
+  fieldId?: string;
+  crop: string;
+  variety: string;
+  area: number;
+  areaUnit: LandUnit;
+  season: string;
+  sowingDate: string;
+  expectedHarvestDate: string;
+  seedRequirement: {
+    ratePerAcre: number;
+    totalRequired: number;
+    unit: string;
+    treatment: { en: string; te: string; hi: string };
+  };
+  plannedInputs: CropPlanInputRequirement[];
+  stages: CropPlanStage[];
+  estimatedExpenses: {
+    seeds: number;
+    fertilizers: number;
+    cropProtection: number;
+    labour: number;
+    other: number;
+    total: number;
+  };
+  sourceOrg: string;
+  sourceUrl?: string;
+  createdAt: number;
+}
+
+export interface FarmPurchase {
+  id: string;
+  date: string;
+  timestamp: number;
+  crop: string;
+  fieldId?: string;
+  itemName: string;
+  category: InputCategory;
+  variety?: string;
+  quantity: number;
+  unit: string;
+  price: number;
+  totalCost: number;
+  seller?: string;
+  notes?: string;
+}
+
+export interface FarmActivity {
+  id: string;
+  date: string;
+  timestamp: number;
+  crop: string;
+  fieldId?: string;
+  activityType: 
+    | 'sowing' 
+    | 'fertilizer_application' 
+    | 'irrigation' 
+    | 'spraying' 
+    | 'weeding' 
+    | 'labour' 
+    | 'harvesting' 
+    | 'land_prep' 
+    | 'observation' 
+    | 'other';
+  productName?: string;
+  quantity?: number;
+  unit?: string;
+  areaCovered?: number;
+  cost?: number;
+  labourCount?: number;
+  observations?: string;
+  notes?: string;
+}
+
+export interface InventoryItem {
+  id: string;
+  itemName: string;
+  category: InputCategory;
+  unit: string;
+  purchasedQuantity: number;
+  usedQuantity: number;
+  recordedStock: number;
+  lastUpdated: number;
+}
+
+export interface FarmExpense {
+  id: string;
+  date: string;
+  timestamp: number;
+  category: InputCategory;
+  amount: number;
+  crop?: string;
+  fieldId?: string;
+  description: string;
+  refPurchaseId?: string;
+  refActivityId?: string;
+}
+
+export interface PlanVsActualEvaluation {
+  crop: string;
+  area: number;
+  areaUnit: string;
+  plannedSeedQty: number;
+  purchasedSeedQty: number;
+  seedStatus: 'fully_purchased' | 'partially_purchased' | 'not_purchased';
+  plannedFertilizerDoseTotal: number;
+  actualFertilizerApplied: number;
+  fertilizerStockRemaining: number;
+  fertilizerStatus: string;
+  budgetEstimated: number;
+  actualSpent: number;
+  budgetStatus: string;
+  completedActivitiesCount: number;
+  pendingActivitiesCount: number;
+  currentCropStage: string;
+  summaryMessage: { en: string; te: string; hi: string };
+}
+
+export interface FarmSummary {
+  totalLandAcres: number;
+  activeFarmsCount: number;
+  activeFieldsCount: number;
+  cropsPlanted: string[];
+  totalExpenditure: number;
+  expenseByCategory: Record<string, number>;
+  inventoryStock: {
+    itemName: string;
+    category: string;
+    recordedStock: number;
+    unit: string;
+  }[];
+  recentActivities: FarmActivity[];
+  upcomingPlannedTasks: {
+    crop: string;
+    task: string;
+    stage: string;
+  }[];
+  evaluations: PlanVsActualEvaluation[];
+}
+
 

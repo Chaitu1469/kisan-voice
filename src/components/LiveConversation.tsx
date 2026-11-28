@@ -345,33 +345,63 @@ export const LiveConversation: React.FC<LiveConversationProps> = ({
           </div>
 
           {/* Quick Context & Conversational Test Chips */}
-          <div className="flex flex-wrap justify-center gap-1.5 mt-2.5 pt-2 border-t border-stone-200/60 w-full">
+          <div className="flex flex-wrap justify-center gap-1.5 mt-2.5 pt-2 border-t border-stone-200/60 w-full max-h-24 overflow-y-auto">
             <span className="text-[10px] text-stone-500 w-full text-center">
               Natural continuous voice active — or tap to test:
             </span>
             <button
+              onClick={() => onDirectAnswer(currentLanguage === 'te' ? 'నాకు 2 ఎకరాల పొలం ఉంది' : currentLanguage === 'hi' ? 'मेरे पास 2 एकड़ जमीन है' : 'I have 2 acres of land')}
+              className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[11px] font-semibold text-emerald-800 border border-emerald-200"
+            >
+              "{currentLanguage === 'te' ? '2 ఎకరాల పొలం' : currentLanguage === 'hi' ? '2 एकड़ जमीन' : '2 Acres Farm'}"
+            </button>
+            <button
+              onClick={() => onDirectAnswer(currentLanguage === 'te' ? 'నేను మిరప సాగు చేయాలనుకుంటున్నాను' : currentLanguage === 'hi' ? 'मैं मिर्च की खेती करना चाहता हूँ' : 'I want to cultivate chilli')}
+              className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[11px] font-semibold text-emerald-800 border border-emerald-200"
+            >
+              "{currentLanguage === 'te' ? 'మిరప సాగు ప్లాన్' : currentLanguage === 'hi' ? 'मिर्च योजना' : 'Chilli Plan'}"
+            </button>
+            <button
+              onClick={() => onDirectAnswer(currentLanguage === 'te' ? 'నాకు ఎంత విత్తనం అవసరం?' : currentLanguage === 'hi' ? 'मुझे कितने बीज की आवश्यकता है?' : 'How much seed do I need?')}
+              className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[11px] font-semibold text-emerald-800 border border-emerald-200"
+            >
+              "{currentLanguage === 'te' ? 'విత్తనం ఎంత?' : currentLanguage === 'hi' ? 'बीज कितना?' : 'Seed Need?'}"
+            </button>
+            <button
+              onClick={() => onDirectAnswer(currentLanguage === 'te' ? 'ఈరోజు నేను 2500 రూపాయలకు 5 కిలోల విత్తనాలు కొన్నాను' : currentLanguage === 'hi' ? 'मैंने आज 2500 रुपये में 5 किलो बीज खरीदा' : 'I purchased 5 kg seeds for 2500 today')}
+              className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[11px] font-semibold text-emerald-800 border border-emerald-200"
+            >
+              "{currentLanguage === 'te' ? 'విత్తనాల కొనుగోలు' : currentLanguage === 'hi' ? 'बीज खरीद' : 'Log Purchase'}"
+            </button>
+            <button
+              onClick={() => onDirectAnswer(currentLanguage === 'te' ? 'ఈరోజు 3 కిలోల ఎరువు వేశాను' : currentLanguage === 'hi' ? 'आज 3 किलो खाद डाली' : 'Today I applied 3 kg fertilizer')}
+              className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[11px] font-semibold text-emerald-800 border border-emerald-200"
+            >
+              "{currentLanguage === 'te' ? '3 కిలోల ఎరువు వేసాను' : currentLanguage === 'hi' ? '3 किलो खाद' : 'Applied 3kg'}"
+            </button>
+            <button
+              onClick={() => onDirectAnswer(currentLanguage === 'te' ? 'ఎరువు ఎంత మిగిలి ఉంది?' : currentLanguage === 'hi' ? 'कितनी खाद बची है?' : 'How much fertilizer is remaining?')}
+              className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-[11px] font-semibold text-amber-800 border border-amber-200"
+            >
+              "{currentLanguage === 'te' ? 'ఎరువు నిల్వ ఎంత?' : currentLanguage === 'hi' ? 'खाद स्टॉक' : 'Stock Left?'}"
+            </button>
+            <button
+              onClick={() => onDirectAnswer(currentLanguage === 'te' ? 'నేను ఎంత డబ్బు ఖర్చు చేశాను?' : currentLanguage === 'hi' ? 'मैंने कितना पैसा खर्च किया?' : 'How much money have I spent?')}
+              className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-[11px] font-semibold text-amber-800 border border-amber-200"
+            >
+              "{currentLanguage === 'te' ? 'ఖర్చులు ఎంత?' : currentLanguage === 'hi' ? 'कुल खर्च' : 'Expenses?'}"
+            </button>
+            <button
+              onClick={() => onDirectAnswer(currentLanguage === 'te' ? 'తర్వాత నేను ఏం చేయాలి?' : currentLanguage === 'hi' ? 'आगे मुझे क्या करना चाहिए?' : 'What should I do next?')}
+              className="px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-[11px] font-semibold text-teal-800 border border-teal-200"
+            >
+              "{currentLanguage === 'te' ? 'తర్వాత ఏం చేయాలి?' : currentLanguage === 'hi' ? 'आगे क्या करें?' : 'Next Step?'}"
+            </button>
+            <button
               onClick={() => onDirectAnswer(currentLanguage === 'te' ? 'నమస్కారం' : currentLanguage === 'hi' ? 'नमस्ते' : 'Hi')}
-              className="px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-emerald-100 text-[11px] font-semibold text-stone-700 border border-stone-200"
+              className="px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-stone-200 text-[11px] font-semibold text-stone-700 border border-stone-200"
             >
               "{currentLanguage === 'te' ? 'నమస్కారం' : currentLanguage === 'hi' ? 'नमस्ते' : 'Hi'}"
-            </button>
-            <button
-              onClick={() => onDirectAnswer(currentLanguage === 'te' ? 'నువ్వు ఉన్నావా?' : currentLanguage === 'hi' ? 'क्या आप सुन रहे हैं?' : 'Are you there?')}
-              className="px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-emerald-100 text-[11px] font-semibold text-stone-700 border border-stone-200"
-            >
-              "{currentLanguage === 'te' ? 'నువ్వు ఉన్నావా?' : currentLanguage === 'hi' ? 'सुन रहे हैं?' : 'Are you there?'}"
-            </button>
-            <button
-              onClick={() => onDirectAnswer(currentLanguage === 'te' ? 'క్రింది ఆకులు మారాయి' : currentLanguage === 'hi' ? 'निचली पत्तियां' : 'Lower leaves')}
-              className="px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-emerald-100 text-[11px] font-semibold text-stone-700 border border-stone-200"
-            >
-              "{currentLanguage === 'te' ? 'క్రింది ఆకులు' : 'Lower Leaves'}"
-            </button>
-            <button
-              onClick={() => onDirectAnswer(currentLanguage === 'te' ? 'అవును ఈనెలు ఆకుపచ్చగా ఉన్నాయి' : currentLanguage === 'hi' ? 'नसें हरी हैं' : 'Veins are green')}
-              className="px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-emerald-100 text-[11px] font-semibold text-stone-700 border border-stone-200"
-            >
-              "{currentLanguage === 'te' ? 'ఈనెలు ఆకుపచ్చ' : 'Veins Green'}"
             </button>
           </div>
         </div>
