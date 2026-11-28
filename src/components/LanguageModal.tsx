@@ -100,7 +100,7 @@ export const LanguageModal: React.FC<LanguageModalProps> = ({
                     </span>
                     <span>•</span>
                     <span>
-                      Offline ASR: <strong className={lang.offlineASR ? 'text-emerald-700' : 'text-stone-400'}>{lang.offlineASR ? 'Local' : 'Planned'}</strong>
+                      Offline ASR: <strong className={lang.offlineASR ? 'text-emerald-700' : 'text-amber-700'}>{lang.offlineASR ? 'Local' : 'Online Only (Text Offline)'}</strong>
                     </span>
                     <span>•</span>
                     <span>

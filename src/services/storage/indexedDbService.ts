@@ -1,212 +1,112 @@
-import { openDB, IDBPDatabase } from 'idb';
 import {
   AgriculturalRecord,
   ConversationTurn,
-  KnowledgePack,
-  Farm,
-  Field,
+  CropObservation,
   CropPlan,
-  FarmPurchase,
-  FarmActivity,
-  InventoryItem,
-  FarmExpense,
-  FarmSummary,
-  PlanVsActualEvaluation,
-  HarvestRecord,
   CropSaleRecord,
-  InventoryTransaction
+  Farm,
+  FarmActivity,
+  FarmerProfile,
+  FarmExpense,
+  FarmPurchase,
+  FarmSummary,
+  Field,
+  HarvestRecord,
+  InventoryItem,
+  InventoryTransaction,
+  KnowledgePack,
+  PendingSyncOperation,
+  PlanVsActualEvaluation,
+  SyncRecordStatus
 } from '../../types';
 import { INITIAL_KNOWLEDGE_PACKS } from '../../data/knowledgePacks';
 import { AGRICULTURAL_KNOWLEDGE } from '../../data/agriculturalKnowledge';
-
-const DB_NAME = 'kisan-voice-offline-db';
-const DB_VERSION = 3;
-
-function createInMemoryDb(): any {
-  const tables: Record<string, Map<string, any>> = {
-    packs: new Map(),
-    records: new Map(),
-    history: new Map(),
-    settings: new Map(),
-    farms: new Map(),
-    fields: new Map(),
-    crop_plans: new Map(),
-    purchases: new Map(),
-    activities: new Map(),
-    inventory: new Map(),
-    expenses: new Map(),
-    harvests: new Map(),
-    sales: new Map(),
-    transactions: new Map()
-  };
-
-  const getStore = (name: string) => {
-    if (!tables[name]) tables[name] = new Map();
-    return tables[name];
-  };
-
-  return {
-    async getAll(storeName: string) {
-      return Array.from(getStore(storeName).values());
-    },
-    async get(storeName: string, key: string) {
-      return getStore(storeName).get(key);
-    },
-    async put(storeName: string, value: any) {
-      const key = value.id || value.key || String(Date.now() + Math.random());
-      getStore(storeName).set(key, value);
-      return key;
-    },
-    async delete(storeName: string, key: string) {
-      getStore(storeName).delete(key);
-    },
-    async clear(storeName: string) {
-      getStore(storeName).clear();
-    },
-    async getAllFromIndex(storeName: string, indexName: string, query: any) {
-      const all = Array.from(getStore(storeName).values());
-      return all.filter((item: any) => {
-        if (indexName === 'by_crop') return item.crop === query || item.currentCrop === query;
-        if (indexName === 'by_packId') return item.packId === query;
-        if (indexName === 'by_farmId') return item.farmId === query;
-        if (indexName === 'by_category') return item.category === query;
-        if (indexName === 'by_type') return item.activityType === query;
-        return true;
-      });
-    },
-    transaction(storeNames: string | string[], mode: string) {
-      return {
-        objectStore(name: string) {
-          const store = getStore(name);
-          return {
-            async get(key: string) {
-              return store.get(key);
-            },
-            async getAll() {
-              return Array.from(store.values());
-            },
-            async put(value: any) {
-              const key = value.id || value.key || String(Date.now() + Math.random());
-              store.set(key, value);
-              return key;
-            },
-            async delete(key: string) {
-              store.delete(key);
-            },
-            async clear() {
-              store.clear();
-            }
-          };
-        },
-        done: Promise.resolve()
-      };
-    }
-  };
-}
+import { offlineDatabase, generateUUID } from './offlineDatabase';
+import { inventoryService } from '../farm/inventoryService';
 
 export class IndexedDbService {
-  private dbPromise: Promise<IDBPDatabase | any>;
+  private listeners: (() => void)[] = [];
+  private initPromise: Promise<void>;
 
   constructor() {
-    if (typeof indexedDB === 'undefined') {
-      this.dbPromise = Promise.resolve(createInMemoryDb());
-    } else {
-      this.dbPromise = openDB(DB_NAME, DB_VERSION, {
-        upgrade(db, oldVersion) {
-        // v1 Stores
-        if (!db.objectStoreNames.contains('packs')) {
-          db.createObjectStore('packs', { keyPath: 'id' });
-        }
-        if (!db.objectStoreNames.contains('records')) {
-          const recordStore = db.createObjectStore('records', { keyPath: 'id' });
-          recordStore.createIndex('by_crop', 'crop');
-          recordStore.createIndex('by_packId', 'packId');
-        }
-        if (!db.objectStoreNames.contains('history')) {
-          db.createObjectStore('history', { keyPath: 'id' });
-        }
-        if (!db.objectStoreNames.contains('settings')) {
-          db.createObjectStore('settings', { keyPath: 'key' });
-        }
+    this.initPromise = this.seedInitialPacks();
+  }
 
-        // v2 Farm Management Stores
-        if (!db.objectStoreNames.contains('farms')) {
-          db.createObjectStore('farms', { keyPath: 'id' });
-        }
-        if (!db.objectStoreNames.contains('fields')) {
-          const fieldStore = db.createObjectStore('fields', { keyPath: 'id' });
-          fieldStore.createIndex('by_farmId', 'farmId');
-          fieldStore.createIndex('by_crop', 'currentCrop');
-        }
-        if (!db.objectStoreNames.contains('crop_plans')) {
-          const planStore = db.createObjectStore('crop_plans', { keyPath: 'id' });
-          planStore.createIndex('by_crop', 'crop');
-          planStore.createIndex('by_farmId', 'farmId');
-        }
-        if (!db.objectStoreNames.contains('purchases')) {
-          const purchaseStore = db.createObjectStore('purchases', { keyPath: 'id' });
-          purchaseStore.createIndex('by_crop', 'crop');
-          purchaseStore.createIndex('by_category', 'category');
-          purchaseStore.createIndex('by_date', 'date');
-        }
-        if (!db.objectStoreNames.contains('activities')) {
-          const activityStore = db.createObjectStore('activities', { keyPath: 'id' });
-          activityStore.createIndex('by_crop', 'crop');
-          activityStore.createIndex('by_type', 'activityType');
-          activityStore.createIndex('by_date', 'date');
-        }
-        if (!db.objectStoreNames.contains('inventory')) {
-          const inventoryStore = db.createObjectStore('inventory', { keyPath: 'id' });
-          inventoryStore.createIndex('by_category', 'category');
-        }
-        if (!db.objectStoreNames.contains('expenses')) {
-          const expenseStore = db.createObjectStore('expenses', { keyPath: 'id' });
-          expenseStore.createIndex('by_category', 'category');
-          expenseStore.createIndex('by_crop', 'crop');
-        }
-        if (!db.objectStoreNames.contains('harvests')) {
-          const harvestStore = db.createObjectStore('harvests', { keyPath: 'id' });
-          harvestStore.createIndex('by_crop', 'crop');
-        }
-        if (!db.objectStoreNames.contains('sales')) {
-          const saleStore = db.createObjectStore('sales', { keyPath: 'id' });
-          saleStore.createIndex('by_crop', 'crop');
-        }
-        if (!db.objectStoreNames.contains('transactions')) {
-          const txStore = db.createObjectStore('transactions', { keyPath: 'id' });
-          txStore.createIndex('by_item', 'itemName');
-        }
-      }
+  public async ensureReady(): Promise<void> {
+    await this.initPromise;
+  }
+
+  public subscribe(listener: () => void): () => void {
+    this.listeners.push(listener);
+    return () => {
+      this.listeners = this.listeners.filter((l) => l !== listener);
+    };
+  }
+
+  private notifyListeners(): void {
+    this.listeners.forEach((cb) => {
+      try {
+        cb();
+      } catch (e) {}
     });
   }
 
-  this.seedInitialPacks();
-}
+  // Helper: Create or update an operation in the sync queue atomically
+  private async enqueueSyncOperation(
+    entityType: PendingSyncOperation['entityType'],
+    operation: 'upsert' | 'delete',
+    entityId: string,
+    payload: any,
+    idempotencyKey: string
+  ): Promise<void> {
+    const now = Date.now();
+    const existingOp = await offlineDatabase.pending_operations
+      .where('idempotencyKey')
+      .equals(idempotencyKey)
+      .first();
+
+    if (existingOp && existingOp.status === 'synced') {
+      return;
+    }
+
+    const op: PendingSyncOperation = {
+      id: existingOp ? existingOp.id : `sync-${entityType}-${entityId}`,
+      idempotencyKey,
+      entityType,
+      operation,
+      entityId,
+      payload,
+      status: 'pending',
+      retryCount: 0,
+      nextRetryAt: now,
+      createdAt: existingOp ? existingOp.createdAt : now,
+      updatedAt: now
+    };
+    await offlineDatabase.pending_operations.put(op);
+  }
 
   // ==========================================
-  // KNOWLEDGE PACKS & ADVISORIES (OFFLINE ASR/TTS/KNOWLEDGE)
+  // KNOWLEDGE PACKS & ADVISORIES
   // ==========================================
 
   public async seedInitialPacks(): Promise<void> {
-    const db = await this.dbPromise;
-    const existingPacks = await db.getAll('packs');
-
-    if (existingPacks.length === 0) {
-      const tx = db.transaction(['packs', 'records'], 'readwrite');
-      for (const pack of INITIAL_KNOWLEDGE_PACKS) {
-        await tx.objectStore('packs').put(pack);
+    try {
+      const existingCount = await offlineDatabase.packs.count();
+      if (existingCount === 0) {
+        await offlineDatabase.runTransaction('rw', ['packs', 'records'], async () => {
+          await offlineDatabase.packs.bulkPut(INITIAL_KNOWLEDGE_PACKS);
+          await offlineDatabase.records.bulkPut(AGRICULTURAL_KNOWLEDGE);
+        });
+        console.log('[Dexie] Initial knowledge packs seeded for offline intelligence.');
       }
-      for (const record of AGRICULTURAL_KNOWLEDGE) {
-        await tx.objectStore('records').put(record);
-      }
-      await tx.done;
-      console.log('[IndexedDB] Initial knowledge packs seeded for offline intelligence.');
+    } catch (err) {
+      console.warn('[Dexie] Knowledge pack seed warning:', err);
     }
   }
 
   public async getPacks(): Promise<KnowledgePack[]> {
-    const db = await this.dbPromise;
-    return db.getAll('packs');
+    await this.ensureReady();
+    return offlineDatabase.packs.toArray();
   }
 
   public async getDownloadedPacks(): Promise<KnowledgePack[]> {
@@ -215,46 +115,43 @@ export class IndexedDbService {
   }
 
   public async downloadPack(packId: string): Promise<void> {
-    const db = await this.dbPromise;
-    const pack = await db.get('packs', packId);
+    const pack = await offlineDatabase.packs.get(packId);
     if (pack) {
       pack.downloaded = true;
       pack.downloadDate = new Date().toISOString().split('T')[0];
-      await db.put('packs', pack);
-
-      const tx = db.transaction('records', 'readwrite');
-      for (const record of pack.records || []) {
-        await tx.store.put(record);
-      }
-      await tx.done;
+      await offlineDatabase.runTransaction('rw', ['packs', 'records'], async () => {
+        await offlineDatabase.packs.put(pack);
+        if (pack.records && pack.records.length > 0) {
+          await offlineDatabase.records.bulkPut(pack.records);
+        }
+      });
+      this.notifyListeners();
     }
   }
 
   public async removePack(packId: string): Promise<void> {
-    const db = await this.dbPromise;
-    const pack = await db.get('packs', packId);
+    const pack = await offlineDatabase.packs.get(packId);
     if (pack) {
       pack.downloaded = false;
       pack.downloadDate = undefined;
-      await db.put('packs', pack);
+      await offlineDatabase.packs.put(pack);
+      this.notifyListeners();
     }
   }
 
   public async getAllRecords(): Promise<AgriculturalRecord[]> {
-    const db = await this.dbPromise;
-    return db.getAll('records');
+    await this.ensureReady();
+    return offlineDatabase.records.toArray();
   }
 
   public async searchOfflineRecords(query: string, cropFilter?: string | null): Promise<AgriculturalRecord[]> {
-    const db = await this.dbPromise;
-    const allRecords: AgriculturalRecord[] = await db.getAll('records');
+    const allRecords = await this.getAllRecords();
     const queryLower = query.toLowerCase();
 
     return allRecords.filter((record) => {
       if (cropFilter && !record.crop.toLowerCase().includes(cropFilter.toLowerCase())) {
         return false;
       }
-
       const matchKeyword = record.keywords.some((k) => queryLower.includes(k.toLowerCase()));
       const matchProblem =
         record.problemName.en.toLowerCase().includes(queryLower) ||
@@ -266,45 +163,75 @@ export class IndexedDbService {
   }
 
   // ==========================================
-  // CONVERSATION HISTORY (TEMPORARY SESSION STORAGE)
+  // CONVERSATION HISTORY (TEMPORARY SESSION TURNS)
   // ==========================================
 
   public async saveTurn(turn: ConversationTurn): Promise<void> {
-    const db = await this.dbPromise;
-    await db.put('history', turn);
+    await offlineDatabase.history.put(turn);
   }
 
-  public async getRecentTurns(limit = 30): Promise<ConversationTurn[]> {
-    const db = await this.dbPromise;
-    const all = (await db.getAll('history')) as ConversationTurn[];
-    return all.sort((a: ConversationTurn, b: ConversationTurn) => b.timestamp - a.timestamp).slice(0, limit);
+  public async getRecentTurns(limit = 40): Promise<ConversationTurn[]> {
+    const all = (await offlineDatabase.history.toArray()) as ConversationTurn[];
+    return all.sort((a, b) => b.timestamp - a.timestamp).slice(0, limit);
   }
 
   /**
-   * Clearing chat ONLY deletes temporary turns.
-   * Farm profiles, plans, inventory, expenses and diary are preserved!
+   * Clearing chat ONLY deletes temporary conversation turns.
+   * Permanent farm records remain untouched!
    */
   public async clearHistory(): Promise<void> {
-    const db = await this.dbPromise;
-    const tx = db.transaction('history', 'readwrite');
-    await tx.store.clear();
-    await tx.done;
-    console.log('[IndexedDB] Temporary conversation chat turns cleared. Farm records preserved.');
+    await offlineDatabase.history.clear();
+    console.log('[Dexie] Temporary conversation chat turns cleared. Farm records preserved.');
   }
 
   // ==========================================
-  // FARM & FIELD MANAGEMENT (PERSISTENT FARM DATA)
+  // FARMER PROFILE & FARM/FIELD MANAGEMENT
   // ==========================================
 
+  public async saveFarmerProfile(profile: FarmerProfile): Promise<void> {
+    const now = Date.now();
+    const record: FarmerProfile = {
+      ...profile,
+      idempotencyKey: profile.idempotencyKey || generateUUID(),
+      version: (profile.version || 0) + 1,
+      updatedAt: now,
+      syncStatus: 'pending'
+    };
+
+    await offlineDatabase.runTransaction('rw', ['farmer_profiles', 'pending_operations'], async () => {
+      await offlineDatabase.farmer_profiles.put(record);
+      await this.enqueueSyncOperation('farmer_profile', 'upsert', record.id, record, record.idempotencyKey!);
+    });
+    this.notifyListeners();
+  }
+
+  public async getFarmerProfile(): Promise<FarmerProfile | undefined> {
+    const list = (await offlineDatabase.farmer_profiles.toArray()) as FarmerProfile[];
+    return list[0];
+  }
+
   public async saveFarm(farm: Farm): Promise<void> {
-    const db = await this.dbPromise;
-    await db.put('farms', farm);
-    console.log(`[IndexedDB] Farm saved: "${farm.name}", ${farm.totalArea} ${farm.areaUnit}`);
+    const now = Date.now();
+    const existing = await offlineDatabase.farms.get(farm.id);
+    const idempotencyKey = farm.idempotencyKey || existing?.idempotencyKey || generateUUID();
+    const record: Farm = {
+      ...farm,
+      idempotencyKey,
+      version: (existing?.version || farm.version || 0) + 1,
+      updatedAt: now,
+      syncStatus: 'pending'
+    };
+
+    await offlineDatabase.runTransaction('rw', ['farms', 'pending_operations'], async () => {
+      await offlineDatabase.farms.put(record);
+      await this.enqueueSyncOperation('farm', 'upsert', record.id, record, idempotencyKey);
+    });
+    console.log(`[Dexie] Farm saved locally: "${record.name}", ${record.totalArea} ${record.areaUnit}`);
+    this.notifyListeners();
   }
 
   public async getFarms(): Promise<Farm[]> {
-    const db = await this.dbPromise;
-    return db.getAll('farms');
+    return offlineDatabase.farms.toArray();
   }
 
   public async getPrimaryFarm(): Promise<Farm | undefined> {
@@ -313,188 +240,434 @@ export class IndexedDbService {
   }
 
   public async saveField(field: Field): Promise<void> {
-    const db = await this.dbPromise;
-    await db.put('fields', field);
+    const now = Date.now();
+    const existing = await offlineDatabase.fields.get(field.id);
+    const idempotencyKey = field.idempotencyKey || existing?.idempotencyKey || generateUUID();
+    const record: Field = {
+      ...field,
+      idempotencyKey,
+      version: (existing?.version || field.version || 0) + 1,
+      updatedAt: now,
+      syncStatus: 'pending'
+    };
+
+    await offlineDatabase.runTransaction('rw', ['fields', 'pending_operations'], async () => {
+      await offlineDatabase.fields.put(record);
+      await this.enqueueSyncOperation('field', 'upsert', record.id, record, idempotencyKey);
+    });
+    this.notifyListeners();
   }
 
   public async getFields(): Promise<Field[]> {
-    const db = await this.dbPromise;
-    return db.getAll('fields');
+    return offlineDatabase.fields.toArray();
   }
 
   public async getFieldsByFarm(farmId: string): Promise<Field[]> {
-    const db = await this.dbPromise;
-    const tx = db.transaction('fields', 'readonly');
-    const index = tx.store.index('by_farmId');
-    return index.getAll(farmId);
+    return offlineDatabase.fields.where('farmId').equals(farmId).toArray();
   }
 
   // ==========================================
-  // CROP PLANS (INTELLIGENT CULTIVATION SCHEDULES)
+  // CROP PLANS & OBSERVATIONS
   // ==========================================
 
   public async saveCropPlan(plan: CropPlan): Promise<void> {
-    const db = await this.dbPromise;
-    await db.put('crop_plans', plan);
-    console.log(`[IndexedDB] Crop plan saved for ${plan.crop} (${plan.area} ${plan.areaUnit})`);
+    const now = Date.now();
+    const existing = await offlineDatabase.crop_plans.get(plan.id);
+    const idempotencyKey = plan.idempotencyKey || existing?.idempotencyKey || generateUUID();
+    const record: CropPlan = {
+      ...plan,
+      idempotencyKey,
+      version: (existing?.version || plan.version || 0) + 1,
+      updatedAt: now,
+      syncStatus: 'pending'
+    };
+
+    await offlineDatabase.runTransaction('rw', ['crop_plans', 'pending_operations'], async () => {
+      await offlineDatabase.crop_plans.put(record);
+      await this.enqueueSyncOperation('crop_plan', 'upsert', record.id, record, idempotencyKey);
+    });
+    console.log(`[Dexie] Crop plan saved locally for ${record.crop} (${record.area} ${record.areaUnit})`);
+    this.notifyListeners();
   }
 
   public async getCropPlans(): Promise<CropPlan[]> {
-    const db = await this.dbPromise;
-    return db.getAll('crop_plans');
+    return offlineDatabase.crop_plans.toArray();
   }
 
   public async getActiveCropPlan(cropName?: string): Promise<CropPlan | undefined> {
     const plans = await this.getCropPlans();
-    if (!cropName) return plans[plans.length - 1]; // latest
-    const match = plans.reverse().find((p) => p.crop.toLowerCase().includes(cropName.toLowerCase()));
-    return match || plans[0];
+    if (plans.length === 0) return undefined;
+    if (!cropName) return plans[plans.length - 1];
+    const match = [...plans].reverse().find((p) => p.crop.toLowerCase().includes(cropName.toLowerCase()));
+    return match || plans[plans.length - 1];
+  }
+
+  public async saveCropObservation(obs: CropObservation): Promise<void> {
+    const now = Date.now();
+    const idempotencyKey = obs.idempotencyKey || generateUUID();
+    const record: CropObservation = {
+      ...obs,
+      idempotencyKey,
+      version: (obs.version || 0) + 1,
+      updatedAt: now,
+      syncStatus: 'pending'
+    };
+
+    await offlineDatabase.runTransaction('rw', ['crop_observations', 'pending_operations'], async () => {
+      await offlineDatabase.crop_observations.put(record);
+      await this.enqueueSyncOperation('crop_observation', 'upsert', record.id, record, idempotencyKey);
+    });
+    this.notifyListeners();
+  }
+
+  public async getCropObservations(): Promise<CropObservation[]> {
+    const all = (await offlineDatabase.crop_observations.toArray()) as CropObservation[];
+    return all.sort((a, b) => b.timestamp - a.timestamp);
   }
 
   // ==========================================
-  // PURCHASES, INVENTORY & EXPENSES (TRANSACTION-SAFE)
+  // PURCHASES, INVENTORY LEDGER & EXPENSES (ATOMIC)
   // ==========================================
 
-  /**
-   * Record a Purchase via Voice:
-   * Atomic Transaction that:
-   * 1. Inserts into purchases store
-   * 2. Upserts into inventory store (increments purchasedQuantity & recordedStock)
-   * 3. Inserts into expenses store
-   */
   public async recordPurchase(purchase: FarmPurchase): Promise<void> {
-    const db = await this.dbPromise;
-    const tx = db.transaction(['purchases', 'inventory', 'expenses'], 'readwrite');
+    const now = Date.now();
+    const idempotencyKey = purchase.idempotencyKey || generateUUID();
 
-    // 1. Save purchase record
-    await tx.objectStore('purchases').put(purchase);
+    // Prevent duplicate local insertion by idempotencyKey
+    const existingByKey = await offlineDatabase.purchases.where('idempotencyKey').equals(idempotencyKey).first();
+    const existingById = await offlineDatabase.purchases.get(purchase.id);
+    const isUpdate = !!(existingByKey || existingById);
+    const prevPurchase = existingByKey || existingById;
 
-    // 2. Update Inventory
-    const invStore = tx.objectStore('inventory');
-    const invId = `inv-${purchase.itemName.toLowerCase().replace(/\s+/g, '-')}-${purchase.unit.toLowerCase()}`;
-    const existingInv: InventoryItem | undefined = await invStore.get(invId);
-
-    if (existingInv) {
-      existingInv.purchasedQuantity += purchase.quantity;
-      existingInv.recordedStock += purchase.quantity;
-      existingInv.lastUpdated = Date.now();
-      await invStore.put(existingInv);
-    } else {
-      const newInv: InventoryItem = {
-        id: invId,
-        itemName: purchase.itemName,
-        category: purchase.category,
-        unit: purchase.unit,
-        purchasedQuantity: purchase.quantity,
-        usedQuantity: 0,
-        recordedStock: purchase.quantity,
-        lastUpdated: Date.now()
-      };
-      await invStore.put(newInv);
-    }
-
-    // 3. Save Expense record
-    const expense: FarmExpense = {
-      id: `exp-pur-${purchase.id}`,
-      date: purchase.date,
-      timestamp: purchase.timestamp,
-      category: purchase.category,
-      amount: purchase.totalCost,
-      crop: purchase.crop,
-      fieldId: purchase.fieldId,
-      description: `Purchase: ${purchase.itemName} (${purchase.quantity} ${purchase.unit})`,
-      refPurchaseId: purchase.id
+    const record: FarmPurchase = {
+      ...purchase,
+      idempotencyKey,
+      version: (prevPurchase?.version || 0) + 1,
+      updatedAt: now,
+      syncStatus: 'pending'
     };
-    await tx.objectStore('expenses').put(expense);
 
-    await tx.done;
-    console.log(`[IndexedDB] Purchase recorded: ${purchase.itemName} (${purchase.quantity} ${purchase.unit} for ₹${purchase.totalCost}). Inventory and Expenses updated.`);
+    await offlineDatabase.runTransaction(
+      'rw',
+      ['purchases', 'inventory', 'transactions', 'expenses', 'pending_operations'],
+      async () => {
+        await offlineDatabase.purchases.put(record);
+
+        const invId = inventoryService.createCanonicalInventoryId(record.itemName, record.unit);
+        const existingInv: InventoryItem | undefined = await offlineDatabase.inventory.get(invId);
+
+        let deltaQty = record.quantity;
+        if (isUpdate && prevPurchase) {
+          deltaQty = record.quantity - prevPurchase.quantity;
+        }
+
+        let updatedInv: InventoryItem;
+        if (isUpdate && existingInv) {
+          existingInv.purchasedQuantity = Math.max(0, +(existingInv.purchasedQuantity + deltaQty).toFixed(2));
+          existingInv.recordedStock = inventoryService.calculateClosingStock(existingInv);
+          existingInv.lastUpdated = now;
+          existingInv.updatedAt = now;
+          existingInv.version = (existingInv.version || 0) + 1;
+          existingInv.syncStatus = 'pending';
+          updatedInv = existingInv;
+        } else {
+          const tx: InventoryTransaction = {
+            id: `tx-pur-${record.id}`,
+            idempotencyKey: `${idempotencyKey}-tx`,
+            date: record.date,
+            timestamp: record.timestamp,
+            itemName: record.itemName,
+            category: record.category,
+            transactionType: 'purchase',
+            quantity: record.quantity,
+            unit: record.unit,
+            cost: record.totalCost,
+            refId: record.id,
+            fieldId: record.fieldId,
+            notes: `Purchased ${record.quantity} ${record.unit} of ${record.itemName}`,
+            syncStatus: 'pending',
+            updatedAt: now
+          };
+          await offlineDatabase.transactions.put(tx);
+          updatedInv = inventoryService.applyTransaction(existingInv, tx);
+        }
+
+        await offlineDatabase.inventory.put(updatedInv);
+        await this.enqueueSyncOperation(
+          'inventory',
+          'upsert',
+          updatedInv.id,
+          updatedInv,
+          updatedInv.idempotencyKey || `${updatedInv.id}-v${updatedInv.version}`
+        );
+
+        const expense: FarmExpense = {
+          id: `exp-pur-${record.id}`,
+          date: record.date,
+          timestamp: record.timestamp,
+          category: record.category,
+          amount: record.totalCost,
+          crop: record.crop,
+          fieldId: record.fieldId,
+          description: `Purchase: ${record.itemName} (${record.quantity} ${record.unit})`,
+          refPurchaseId: record.id,
+          syncStatus: 'pending',
+          updatedAt: now
+        };
+        await offlineDatabase.expenses.put(expense);
+
+        await this.enqueueSyncOperation('purchase', 'upsert', record.id, record, idempotencyKey);
+      }
+    );
+
+    console.log(`[Dexie] Purchase recorded: ${record.itemName} (${record.quantity} ${record.unit} for ₹${record.totalCost}).`);
+    this.notifyListeners();
+  }
+
+  public async deletePurchase(purchaseId: string): Promise<boolean> {
+    const purchase = (await offlineDatabase.purchases.get(purchaseId)) as FarmPurchase | undefined;
+    if (!purchase) return false;
+
+    const now = Date.now();
+    await offlineDatabase.runTransaction(
+      'rw',
+      ['purchases', 'inventory', 'transactions', 'expenses', 'pending_operations'],
+      async () => {
+        await offlineDatabase.purchases.delete(purchaseId);
+        await offlineDatabase.expenses.delete(`exp-pur-${purchaseId}`);
+
+        const invId = inventoryService.createCanonicalInventoryId(purchase.itemName, purchase.unit);
+        const existingInv: InventoryItem | undefined = await offlineDatabase.inventory.get(invId);
+        if (existingInv) {
+          existingInv.purchasedQuantity = Math.max(0, +(existingInv.purchasedQuantity - purchase.quantity).toFixed(2));
+          existingInv.recordedStock = inventoryService.calculateClosingStock(existingInv);
+          existingInv.lastUpdated = now;
+          existingInv.updatedAt = now;
+          existingInv.syncStatus = 'pending';
+          await offlineDatabase.inventory.put(existingInv);
+        }
+
+        await this.enqueueSyncOperation(
+          'purchase',
+          'delete',
+          purchase.id,
+          { id: purchase.id, idempotencyKey: purchase.idempotencyKey },
+          `${purchase.idempotencyKey || purchase.id}-delete-${now}`
+        );
+      }
+    );
+    this.notifyListeners();
+    return true;
   }
 
   public async getPurchases(cropFilter?: string): Promise<FarmPurchase[]> {
-    const db = await this.dbPromise;
-    const all = (await db.getAll('purchases')) as FarmPurchase[];
-    if (!cropFilter) return all.sort((a: FarmPurchase, b: FarmPurchase) => b.timestamp - a.timestamp);
+    const all = (await offlineDatabase.purchases.toArray()) as FarmPurchase[];
+    if (!cropFilter) return all.sort((a, b) => b.timestamp - a.timestamp);
     return all
-      .filter((p: FarmPurchase) => p.crop.toLowerCase().includes(cropFilter.toLowerCase()))
-      .sort((a: FarmPurchase, b: FarmPurchase) => b.timestamp - a.timestamp);
+      .filter((p) => p.crop.toLowerCase().includes(cropFilter.toLowerCase()))
+      .sort((a, b) => b.timestamp - a.timestamp);
   }
 
   // ==========================================
-  // DAILY FARM DIARY & USAGE (TRANSACTION-SAFE)
+  // DAILY FARM DIARY & INPUT USAGE (ATOMIC)
   // ==========================================
 
-  /**
-   * Record Farm Activity & Input Usage via Voice:
-   * Atomic Transaction that:
-   * 1. Inserts into activities store
-   * 2. If product applied, deducts quantity from inventory recordedStock
-   * 3. If direct labour/expense involved, adds to expenses store
-   */
   public async recordActivity(activity: FarmActivity): Promise<void> {
-    const db = await this.dbPromise;
-    const tx = db.transaction(['activities', 'inventory', 'expenses'], 'readwrite');
+    const now = Date.now();
+    const idempotencyKey = activity.idempotencyKey || generateUUID();
+    const prevActivity = await offlineDatabase.activities.get(activity.id);
+    const isUpdate = !!prevActivity;
 
-    // 1. Save activity
-    await tx.objectStore('activities').put(activity);
+    const record: FarmActivity = {
+      ...activity,
+      idempotencyKey,
+      version: (prevActivity?.version || 0) + 1,
+      updatedAt: now,
+      syncStatus: 'pending'
+    };
 
-    // 2. Deduct from inventory if input product was used
-    if (activity.productName && activity.quantity && activity.quantity > 0) {
-      const invStore = tx.objectStore('inventory');
-      const allInv: InventoryItem[] = await invStore.getAll();
-      const productLower = activity.productName.toLowerCase();
+    await offlineDatabase.runTransaction(
+      'rw',
+      ['activities', 'inventory', 'transactions', 'expenses', 'pending_operations'],
+      async () => {
+        await offlineDatabase.activities.put(record);
 
-      // Find matching item
-      const item = allInv.find(
-        (i) => i.itemName.toLowerCase().includes(productLower) || productLower.includes(i.itemName.toLowerCase())
-      );
+        // Deduct from inventory ONLY for usage activities, NEVER duplicate purchase expense!
+        if (record.productName && record.quantity && record.quantity > 0) {
+          const allInv: InventoryItem[] = await offlineDatabase.inventory.toArray();
+          const productLower = record.productName.toLowerCase();
 
-      if (item) {
-        item.usedQuantity += activity.quantity;
-        item.recordedStock = Math.max(0, item.recordedStock - activity.quantity);
-        item.lastUpdated = Date.now();
-        await invStore.put(item);
-        console.log(`[IndexedDB] Deducted ${activity.quantity} ${item.unit} from ${item.itemName}. Remaining recorded stock: ${item.recordedStock} ${item.unit}`);
+          const matched = allInv.find(
+            (i) =>
+              i.itemName.toLowerCase() === productLower ||
+              i.itemName.toLowerCase().includes(productLower) ||
+              productLower.includes(i.itemName.toLowerCase()) ||
+              (productLower.includes('fertilizer') && i.category === 'fertilizer')
+          );
+
+          if (matched) {
+            if (isUpdate && prevActivity?.quantity) {
+              const delta = record.quantity - prevActivity.quantity;
+              matched.usedQuantity = Math.max(0, +(matched.usedQuantity + delta).toFixed(2));
+              matched.recordedStock = inventoryService.calculateClosingStock(matched);
+              matched.lastUpdated = now;
+              matched.updatedAt = now;
+              matched.syncStatus = 'pending';
+              await offlineDatabase.inventory.put(matched);
+            } else {
+              const tx: InventoryTransaction = {
+                id: `tx-act-${record.id}`,
+                idempotencyKey: `${idempotencyKey}-tx`,
+                date: record.date,
+                timestamp: record.timestamp,
+                itemName: matched.itemName,
+                category: matched.category,
+                transactionType: 'usage',
+                quantity: record.quantity,
+                unit: matched.unit,
+                refId: record.id,
+                fieldId: record.fieldId,
+                notes: `Applied on ${record.crop}`,
+                syncStatus: 'pending',
+                updatedAt: now
+              };
+              await offlineDatabase.transactions.put(tx);
+              const updatedInv = inventoryService.applyTransaction(matched, tx);
+              await offlineDatabase.inventory.put(updatedInv);
+            }
+          }
+        }
+
+        // Only add direct activity expense if explicit labour/irrigation/equipment cost is present
+        if (record.cost && record.cost > 0) {
+          const expense: FarmExpense = {
+            id: `exp-act-${record.id}`,
+            date: record.date,
+            timestamp: record.timestamp,
+            category:
+              record.activityType === 'labour'
+                ? 'labour'
+                : record.activityType === 'irrigation'
+                ? 'irrigation'
+                : 'other',
+            amount: record.cost,
+            crop: record.crop,
+            fieldId: record.fieldId,
+            description: record.notes || `Activity: ${record.activityType}`,
+            refActivityId: record.id,
+            syncStatus: 'pending',
+            updatedAt: now
+          };
+          await offlineDatabase.expenses.put(expense);
+        }
+
+        await this.enqueueSyncOperation('activity', 'upsert', record.id, record, idempotencyKey);
       }
-    }
+    );
 
-    // 3. Save direct activity expense if cost incurred
-    if (activity.cost && activity.cost > 0) {
-      const expense: FarmExpense = {
-        id: `exp-act-${activity.id}`,
-        date: activity.date,
-        timestamp: activity.timestamp,
-        category: activity.activityType === 'labour' ? 'labour' : activity.activityType === 'irrigation' ? 'irrigation' : 'other',
-        amount: activity.cost,
-        crop: activity.crop,
-        fieldId: activity.fieldId,
-        description: `Activity: ${activity.activityType}${activity.labourCount ? ` (${activity.labourCount} labourers)` : ''}`,
-        refActivityId: activity.id
-      };
-      await tx.objectStore('expenses').put(expense);
-    }
-
-    await tx.done;
-    console.log(`[IndexedDB] Activity recorded: ${activity.activityType} on ${activity.crop}`);
+    console.log(`[Dexie] Activity recorded: ${record.activityType} on ${record.crop}`);
+    this.notifyListeners();
   }
 
-  public async getActivities(limit = 20, cropFilter?: string): Promise<FarmActivity[]> {
-    const db = await this.dbPromise;
-    const all = (await db.getAll('activities')) as FarmActivity[];
+  public async deleteActivity(activityId: string): Promise<boolean> {
+    const activity = (await offlineDatabase.activities.get(activityId)) as FarmActivity | undefined;
+    if (!activity) return false;
+
+    const now = Date.now();
+    await offlineDatabase.runTransaction(
+      'rw',
+      ['activities', 'inventory', 'expenses', 'pending_operations'],
+      async () => {
+        await offlineDatabase.activities.delete(activityId);
+        await offlineDatabase.expenses.delete(`exp-act-${activityId}`);
+
+        if (activity.productName && activity.quantity && activity.quantity > 0) {
+          const allInv: InventoryItem[] = await offlineDatabase.inventory.toArray();
+          const matched = allInv.find(
+            (i) =>
+              i.itemName.toLowerCase().includes(activity.productName!.toLowerCase()) ||
+              (activity.productName!.toLowerCase().includes('fertilizer') && i.category === 'fertilizer')
+          );
+          if (matched) {
+            matched.usedQuantity = Math.max(0, +(matched.usedQuantity - activity.quantity).toFixed(2));
+            matched.recordedStock = inventoryService.calculateClosingStock(matched);
+            matched.lastUpdated = now;
+            matched.updatedAt = now;
+            matched.syncStatus = 'pending';
+            await offlineDatabase.inventory.put(matched);
+          }
+        }
+
+        await this.enqueueSyncOperation(
+          'activity',
+          'delete',
+          activity.id,
+          { id: activity.id, idempotencyKey: activity.idempotencyKey },
+          `${activity.idempotencyKey || activity.id}-delete-${now}`
+        );
+      }
+    );
+    this.notifyListeners();
+    return true;
+  }
+
+  public async recordInventoryLedgerTransaction(tx: InventoryTransaction): Promise<InventoryItem> {
+    const now = Date.now();
+    const idempotencyKey = tx.idempotencyKey || generateUUID();
+    const cleanTx: InventoryTransaction = {
+      ...tx,
+      idempotencyKey,
+      updatedAt: now,
+      syncStatus: 'pending'
+    };
+
+    let resultItem!: InventoryItem;
+
+    await offlineDatabase.runTransaction(
+      'rw',
+      ['inventory', 'transactions', 'pending_operations'],
+      async () => {
+        await offlineDatabase.transactions.put(cleanTx);
+        const allInv: InventoryItem[] = await offlineDatabase.inventory.toArray();
+        const matched = allInv.find(
+          (i) => i.itemName.toLowerCase() === cleanTx.itemName.toLowerCase()
+        );
+        resultItem = inventoryService.applyTransaction(matched, cleanTx);
+        await offlineDatabase.inventory.put(resultItem);
+        await this.enqueueSyncOperation(
+          'inventory',
+          'upsert',
+          resultItem.id,
+          resultItem,
+          `${idempotencyKey}-inv`
+        );
+      }
+    );
+
+    this.notifyListeners();
+    return resultItem;
+  }
+
+  public async getActivities(limit = 50, cropFilter?: string): Promise<FarmActivity[]> {
+    const all = (await offlineDatabase.activities.toArray()) as FarmActivity[];
     let filtered = all;
     if (cropFilter) {
-      filtered = all.filter((a: FarmActivity) => a.crop.toLowerCase().includes(cropFilter.toLowerCase()));
+      filtered = all.filter((a) => a.crop.toLowerCase().includes(cropFilter.toLowerCase()));
     }
-    return filtered.sort((a: FarmActivity, b: FarmActivity) => b.timestamp - a.timestamp).slice(0, limit);
+    return filtered.sort((a, b) => b.timestamp - a.timestamp).slice(0, limit);
   }
 
   // ==========================================
-  // INVENTORY & EXPENSES REPORTING
+  // INVENTORY, TRANSACTIONS & EXPENSES QUERIES
   // ==========================================
 
   public async getInventory(): Promise<InventoryItem[]> {
-    const db = await this.dbPromise;
-    return db.getAll('inventory');
+    return offlineDatabase.inventory.toArray();
+  }
+
+  public async getInventoryTransactions(): Promise<InventoryTransaction[]> {
+    const all = (await offlineDatabase.transactions.toArray()) as InventoryTransaction[];
+    return all.sort((a, b) => b.timestamp - a.timestamp);
   }
 
   public async getInventoryItem(productName: string): Promise<InventoryItem | undefined> {
@@ -506,12 +679,11 @@ export class IndexedDbService {
   }
 
   public async getExpenses(cropFilter?: string): Promise<FarmExpense[]> {
-    const db = await this.dbPromise;
-    const all = (await db.getAll('expenses')) as FarmExpense[];
-    if (!cropFilter) return all.sort((a: FarmExpense, b: FarmExpense) => b.timestamp - a.timestamp);
+    const all = (await offlineDatabase.expenses.toArray()) as FarmExpense[];
+    if (!cropFilter) return all.sort((a, b) => b.timestamp - a.timestamp);
     return all
-      .filter((e: FarmExpense) => e.crop && e.crop.toLowerCase().includes(cropFilter.toLowerCase()))
-      .sort((a: FarmExpense, b: FarmExpense) => b.timestamp - a.timestamp);
+      .filter((e) => e.crop && e.crop.toLowerCase().includes(cropFilter.toLowerCase()))
+      .sort((a, b) => b.timestamp - a.timestamp);
   }
 
   public async getTotalExpenses(cropFilter?: string): Promise<{
@@ -521,17 +693,198 @@ export class IndexedDbService {
     const expenses = await this.getExpenses(cropFilter);
     let total = 0;
     const byCategory: Record<string, number> = {};
-
     for (const exp of expenses) {
       total += exp.amount;
       byCategory[exp.category] = (byCategory[exp.category] || 0) + exp.amount;
     }
-
     return { total, byCategory };
   }
 
   // ==========================================
-  // REAL-TIME COMPREHENSIVE FARM SUMMARY
+  // HARVESTS & SALES
+  // ==========================================
+
+  public async recordHarvest(harvest: HarvestRecord): Promise<void> {
+    const now = Date.now();
+    const idempotencyKey = harvest.idempotencyKey || generateUUID();
+    const record: HarvestRecord = {
+      ...harvest,
+      idempotencyKey,
+      version: (harvest.version || 0) + 1,
+      updatedAt: now,
+      syncStatus: 'pending'
+    };
+
+    await offlineDatabase.runTransaction('rw', ['harvests', 'inventory', 'transactions', 'pending_operations'], async () => {
+      await offlineDatabase.harvests.put(record);
+      const invId = inventoryService.createCanonicalInventoryId(`${record.crop} Produce`, 'kg');
+      const existing = await offlineDatabase.inventory.get(invId);
+      const tx: InventoryTransaction = {
+        id: `tx-harv-${record.id}`,
+        idempotencyKey: `${idempotencyKey}-tx`,
+        date: record.date,
+        timestamp: record.timestamp,
+        itemName: `${record.crop} Produce`,
+        category: 'harvesting',
+        transactionType: 'purchase',
+        quantity: record.quantityKg,
+        unit: 'kg',
+        refId: record.id,
+        notes: 'Harvested produce'
+      };
+      await offlineDatabase.transactions.put(tx);
+      const updated = inventoryService.applyTransaction(existing, tx);
+      await offlineDatabase.inventory.put(updated);
+      await this.enqueueSyncOperation('harvest', 'upsert', record.id, record, idempotencyKey);
+    });
+    this.notifyListeners();
+  }
+
+  public async getHarvests(): Promise<HarvestRecord[]> {
+    const all = (await offlineDatabase.harvests.toArray()) as HarvestRecord[];
+    return all.sort((a, b) => b.timestamp - a.timestamp);
+  }
+
+  public async recordSale(sale: CropSaleRecord): Promise<void> {
+    const now = Date.now();
+    const idempotencyKey = sale.idempotencyKey || generateUUID();
+    const record: CropSaleRecord = {
+      ...sale,
+      idempotencyKey,
+      version: (sale.version || 0) + 1,
+      updatedAt: now,
+      syncStatus: 'pending'
+    };
+
+    await offlineDatabase.runTransaction('rw', ['sales', 'inventory', 'transactions', 'pending_operations'], async () => {
+      await offlineDatabase.sales.put(record);
+      const invId = inventoryService.createCanonicalInventoryId(`${record.crop} Produce`, 'kg');
+      const existing = await offlineDatabase.inventory.get(invId);
+      if (existing) {
+        const tx: InventoryTransaction = {
+          id: `tx-sale-${record.id}`,
+          idempotencyKey: `${idempotencyKey}-tx`,
+          date: record.date,
+          timestamp: record.timestamp,
+          itemName: `${record.crop} Produce`,
+          category: 'harvesting',
+          transactionType: 'usage',
+          quantity: record.quantityKg,
+          unit: 'kg',
+          refId: record.id,
+          notes: `Sold for ₹${record.totalRevenue}`
+        };
+        await offlineDatabase.transactions.put(tx);
+        const updated = inventoryService.applyTransaction(existing, tx);
+        await offlineDatabase.inventory.put(updated);
+      }
+      await this.enqueueSyncOperation('sale', 'upsert', record.id, record, idempotencyKey);
+    });
+    this.notifyListeners();
+  }
+
+  public async getSales(): Promise<CropSaleRecord[]> {
+    const all = (await offlineDatabase.sales.toArray()) as CropSaleRecord[];
+    return all.sort((a, b) => b.timestamp - a.timestamp);
+  }
+
+  public async getTotalRevenue(): Promise<number> {
+    const sales = await this.getSales();
+    return sales.reduce((sum, s) => sum + (s.totalRevenue || 0), 0);
+  }
+
+  public async getDiaryEntries(filter?: { days?: number; crop?: string }): Promise<any[]> {
+    const activities = await this.getActivities(100, filter?.crop);
+    const purchases = await this.getPurchases(filter?.crop);
+    const harvests = await this.getHarvests();
+    const sales = await this.getSales();
+
+    const combined = [
+      ...activities.map((a) => ({ ...a, entryType: 'activity' })),
+      ...purchases.map((p) => ({ ...p, entryType: 'purchase' })),
+      ...harvests.map((h) => ({ ...h, entryType: 'harvest' })),
+      ...sales.map((s) => ({ ...s, entryType: 'sale' }))
+    ].sort((a, b) => b.timestamp - a.timestamp);
+
+    if (filter?.days) {
+      const cutoff = Date.now() - filter.days * 24 * 60 * 60 * 1000;
+      return combined.filter((e) => e.timestamp >= cutoff);
+    }
+    return combined;
+  }
+
+  // ==========================================
+  // SYNC QUEUE HELPERS
+  // ==========================================
+
+  public async getPendingSyncOperations(): Promise<PendingSyncOperation[]> {
+    const ops = (await offlineDatabase.pending_operations.toArray()) as PendingSyncOperation[];
+    return ops.filter((op) => op.status !== 'synced');
+  }
+
+  public async getSyncMetadata(key: string): Promise<any> {
+    return offlineDatabase.sync_metadata.get(key);
+  }
+
+  public async setSyncMetadata(key: string, data: any): Promise<void> {
+    await offlineDatabase.sync_metadata.put({ key, ...data });
+  }
+
+  public async updateEntitySyncStatus(
+    entityType: PendingSyncOperation['entityType'],
+    entityId: string,
+    status: SyncRecordStatus,
+    conflictData?: any
+  ): Promise<void> {
+    const tableMap: Record<string, any> = {
+      farmer_profile: offlineDatabase.farmer_profiles,
+      farm: offlineDatabase.farms,
+      field: offlineDatabase.fields,
+      crop_plan: offlineDatabase.crop_plans,
+      purchase: offlineDatabase.purchases,
+      activity: offlineDatabase.activities,
+      inventory: offlineDatabase.inventory,
+      harvest: offlineDatabase.harvests,
+      sale: offlineDatabase.sales,
+      crop_observation: offlineDatabase.crop_observations
+    };
+    const tbl = tableMap[entityType];
+    if (!tbl) return;
+    const item = await tbl.get(entityId);
+    if (item) {
+      item.syncStatus = status;
+      if (status === 'synced') item.lastSyncedAt = Date.now();
+      if (conflictData) item.conflictData = conflictData;
+      await tbl.put(item);
+      this.notifyListeners();
+    }
+  }
+
+  public async syncWithServer(): Promise<boolean> {
+    if (typeof fetch === 'undefined') return false;
+    try {
+      const farms = await this.getFarms();
+      const fields = await this.getFields();
+      const crop_plans = await this.getCropPlans();
+      const purchases = await this.getPurchases();
+      const activities = await this.getActivities();
+      const inventory = await this.getInventory();
+      const harvests = await this.getHarvests();
+      const sales = await this.getSales();
+
+      const res = await fetch('/api/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ farms, fields, crop_plans, purchases, activities, inventory, harvests, sales })
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  // ==========================================
+  // ZERO-FAKE-DATA REAL-TIME COMPREHENSIVE FARM SUMMARY
   // ==========================================
 
   public async getFarmSummary(): Promise<FarmSummary> {
@@ -540,19 +893,23 @@ export class IndexedDbService {
     const plans = await this.getCropPlans();
     const inventory = await this.getInventory();
     const expensesSummary = await this.getTotalExpenses();
-    const recentActivities = await this.getActivities(10);
+    const recentActivities = await this.getActivities(25);
     const purchases = await this.getPurchases();
+    const harvests = await this.getHarvests();
+    const sales = await this.getSales();
+    const totalRevenue = await this.getTotalRevenue();
+    const pendingOps = await this.getPendingSyncOperations();
+    const syncMeta = await this.getSyncMetadata('global');
 
-    // Total land
     const totalLandAcres = farms.reduce((acc, f) => {
       let acres = f.totalArea;
       if (f.areaUnit === 'hectares') acres *= 2.471;
       else if (f.areaUnit === 'cents') acres *= 0.01;
       else if (f.areaUnit === 'guntha') acres *= 0.025;
+      else if (f.areaUnit === 'bigha') acres *= 0.62;
       return acc + acres;
     }, 0);
 
-    // Crops
     const cropsPlantedSet = new Set<string>();
     fields.forEach((f) => {
       if (f.currentCrop) cropsPlantedSet.add(f.currentCrop);
@@ -562,15 +919,24 @@ export class IndexedDbService {
     });
     const cropsPlanted = Array.from(cropsPlantedSet);
 
-    // Inventory stock display
     const inventoryStock = inventory.map((i) => ({
+      id: i.id,
       itemName: i.itemName,
       category: i.category,
-      recordedStock: i.recordedStock,
-      unit: i.unit
+      openingStock: i.openingStock || 0,
+      purchasedQuantity: i.purchasedQuantity || 0,
+      usedQuantity: i.usedQuantity || 0,
+      returnedQuantity: i.returnedQuantity || 0,
+      transfersInQuantity: i.transfersInQuantity || 0,
+      transfersOutQuantity: i.transfersOutQuantity ?? i.transferredQuantity ?? 0,
+      lossesQuantity: i.lossesQuantity || 0,
+      recordedStock: inventoryService.calculateClosingStock(i),
+      unit: i.unit,
+      isLowStock: inventoryService.isLowStock(i)
     }));
 
-    // Upcoming planned tasks
+    const lowStockItems = inventoryStock.filter((i) => i.isLowStock).map((i) => i.itemName);
+
     const upcomingPlannedTasks: { crop: string; task: string; stage: string }[] = [];
     plans.forEach((plan) => {
       const activeStage = plan.stages.find((s) => s.status === 'in_progress' || s.status === 'pending');
@@ -583,7 +949,8 @@ export class IndexedDbService {
       }
     });
 
-    // Plan vs Actual Evaluations per crop
+    const allExpenses = await this.getExpenses();
+
     const evaluations: PlanVsActualEvaluation[] = plans.map((plan) => {
       const cropPurchases = purchases.filter((p) => p.crop.toLowerCase().includes(plan.crop.toLowerCase()));
       const cropActivities = recentActivities.filter((a) => a.crop.toLowerCase().includes(plan.crop.toLowerCase()));
@@ -597,11 +964,11 @@ export class IndexedDbService {
         .reduce((sum, a) => sum + (a.quantity || 0), 0);
 
       const fertInventory = inventory.filter((i) => i.category === 'fertilizer');
-      const fertRemaining = fertInventory.reduce((sum, i) => sum + i.recordedStock, 0);
+      const fertRemaining = fertInventory.reduce((sum, i) => sum + inventoryService.calculateClosingStock(i), 0);
 
-      const cropExpenses = purchases
-        .filter((p) => p.crop.toLowerCase().includes(plan.crop.toLowerCase()))
-        .reduce((sum, p) => sum + p.totalCost, 0);
+      const cropExpenses = allExpenses
+        .filter((e) => e.crop && e.crop.toLowerCase().includes(plan.crop.toLowerCase()))
+        .reduce((sum, e) => sum + e.amount, 0);
 
       const plannedFertTotal = plan.plannedInputs
         .filter((i) => i.category === 'fertilizer')
@@ -628,8 +995,8 @@ export class IndexedDbService {
         actualSpent: cropExpenses,
         budgetStatus: `₹${cropExpenses} spent of estimated ₹${plan.estimatedExpenses.total} budget.`,
         completedActivitiesCount: cropActivities.length,
-        pendingActivitiesCount: Math.max(0, 8 - cropActivities.length),
-        currentCropStage: plan.stages[0]?.name.en || 'Vegetative',
+        pendingActivitiesCount: Math.max(0, plan.stages.length * 2 - cropActivities.length),
+        currentCropStage: plan.stages[0]?.name.en || 'Initial',
         summaryMessage: {
           en: `For ${plan.crop} (${plan.area} ${plan.areaUnit}): Seed purchased ${seedPurchasedQty}/${plan.seedRequirement.totalRequired} ${plan.seedRequirement.unit}. Fertilizer applied ${fertAppliedQty} kg with ${fertRemaining} kg in recorded stock. Total recorded expenditure is ₹${cropExpenses}.`,
           te: `${plan.crop} (${plan.area} ${plan.areaUnit}) కోసం: అవసరమైన విత్తనాలు ${plan.seedRequirement.totalRequired} ${plan.seedRequirement.unit}, కొనుగోలు చేసింది ${seedPurchasedQty} ${plan.seedRequirement.unit}. ఉపయోగించిన ఎరువు ${fertAppliedQty} కేజీలు, మిగిలిన నిల్వ ${fertRemaining} కేజీలు. ఇప్పటివరకు మొత్తం ఖర్చు ₹${cropExpenses}.`,
@@ -639,159 +1006,63 @@ export class IndexedDbService {
     });
 
     return {
-      totalLandAcres,
+      totalLandAcres: +totalLandAcres.toFixed(2),
       activeFarmsCount: farms.length,
       activeFieldsCount: fields.length,
       cropsPlanted,
       totalExpenditure: expensesSummary.total,
+      totalRevenue,
+      profitLoss: totalRevenue - expensesSummary.total,
       expenseByCategory: expensesSummary.byCategory,
       inventoryStock,
+      lowStockItems,
       recentActivities,
+      recentPurchases: purchases.slice(0, 15),
+      harvests,
+      sales,
       upcomingPlannedTasks,
-      evaluations
+      evaluations,
+      pendingSyncCount: pendingOps.length,
+      lastSyncTimestamp: syncMeta?.lastSyncTimestamp || null
     };
   }
 
-  // ==========================================
-  // HARVESTS & SALES (PRODUCE & REVENUE)
-  // ==========================================
-
-  public async recordHarvest(harvest: HarvestRecord): Promise<void> {
-    const db = await this.dbPromise;
-    const tx = db.transaction(['harvests', 'inventory'], 'readwrite');
-    await tx.objectStore('harvests').put(harvest);
-
-    // Update produce inventory
-    const invStore = tx.objectStore('inventory');
-    const invKey = `inv-${harvest.crop.toLowerCase().replace(/\s+/g, '-')}-produce-kg`;
-    const existing: InventoryItem | undefined = await invStore.get(invKey);
-    if (existing) {
-      existing.purchasedQuantity += harvest.quantityKg;
-      existing.recordedStock += harvest.quantityKg;
-      existing.lastUpdated = Date.now();
-      await invStore.put(existing);
-    } else {
-      const newInv: InventoryItem = {
-        id: invKey,
-        itemName: `${harvest.crop} Harvested Produce`,
-        category: 'harvesting',
-        unit: 'kg',
-        purchasedQuantity: harvest.quantityKg,
-        usedQuantity: 0,
-        recordedStock: harvest.quantityKg,
-        lastUpdated: Date.now()
-      };
-      await invStore.put(newInv);
-    }
-    await tx.done;
-
-    // Background sync to server if online
-    if (typeof fetch !== 'undefined') {
-      fetch('/api/harvests', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(harvest)
-      }).catch(() => {});
-    }
-  }
-
-  public async getHarvests(): Promise<HarvestRecord[]> {
-    const db = await this.dbPromise;
-    const all = (await db.getAll('harvests')) as HarvestRecord[];
-    return all.sort((a, b) => b.timestamp - a.timestamp);
-  }
-
-  public async recordSale(sale: CropSaleRecord): Promise<void> {
-    const db = await this.dbPromise;
-    const tx = db.transaction(['sales', 'inventory'], 'readwrite');
-    await tx.objectStore('sales').put(sale);
-
-    // Deduct sold quantity from produce inventory
-    const invStore = tx.objectStore('inventory');
-    const invKey = `inv-${sale.crop.toLowerCase().replace(/\s+/g, '-')}-produce-kg`;
-    const existing: InventoryItem | undefined = await invStore.get(invKey);
-    if (existing) {
-      existing.usedQuantity += sale.quantityKg;
-      existing.recordedStock = Math.max(0, existing.recordedStock - sale.quantityKg);
-      existing.lastUpdated = Date.now();
-      await invStore.put(existing);
-    }
-    await tx.done;
-
-    // Background sync to server if online
-    if (typeof fetch !== 'undefined') {
-      fetch('/api/sales', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(sale)
-      }).catch(() => {});
-    }
-  }
-
-  public async getSales(): Promise<CropSaleRecord[]> {
-    const db = await this.dbPromise;
-    const all = (await db.getAll('sales')) as CropSaleRecord[];
-    return all.sort((a, b) => b.timestamp - a.timestamp);
-  }
-
-  public async getTotalRevenue(): Promise<number> {
-    const sales = await this.getSales();
-    return sales.reduce((sum, s) => sum + (s.totalRevenue || 0), 0);
-  }
-
-  public async getDiaryEntries(filter?: { days?: number; crop?: string }): Promise<any[]> {
-    const activities = await this.getActivities(50, filter?.crop);
-    const purchases = await this.getPurchases(filter?.crop);
-    const combined = [
-      ...activities.map((a) => ({ ...a, entryType: 'activity' })),
-      ...purchases.map((p) => ({ ...p, entryType: 'purchase' }))
-    ].sort((a, b) => b.timestamp - a.timestamp);
-
-    if (filter?.days) {
-      const cutoff = Date.now() - filter.days * 24 * 60 * 60 * 1000;
-      return combined.filter((e) => e.timestamp >= cutoff);
-    }
-    return combined;
-  }
-
-  public async syncWithServer(): Promise<boolean> {
-    if (typeof fetch === 'undefined') return false;
-    try {
-      const farms = await this.getFarms();
-      const crop_plans = await this.getCropPlans();
-      const purchases = await this.getPurchases();
-      const activities = await this.getActivities();
-      const inventory = await this.getInventory();
-
-      const res = await fetch('/api/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ farms, crop_plans, purchases, activities, inventory })
-      });
-      return res.ok;
-    } catch (e) {
-      return false;
-    }
-  }
-
-  /**
-   * Reset Farm Data (Permanent Farm Records Delete with explicit confirmation)
-   */
   public async clearFarmData(): Promise<void> {
-    const db = await this.dbPromise;
-    const tx = db.transaction(
-      ['farms', 'fields', 'crop_plans', 'purchases', 'activities', 'inventory', 'expenses'],
-      'readwrite'
+    await offlineDatabase.runTransaction(
+      'rw',
+      [
+        'farmer_profiles',
+        'farms',
+        'fields',
+        'crop_plans',
+        'purchases',
+        'activities',
+        'inventory',
+        'transactions',
+        'expenses',
+        'harvests',
+        'sales',
+        'crop_observations',
+        'pending_operations'
+      ],
+      async () => {
+        await offlineDatabase.farmer_profiles.clear();
+        await offlineDatabase.farms.clear();
+        await offlineDatabase.fields.clear();
+        await offlineDatabase.crop_plans.clear();
+        await offlineDatabase.purchases.clear();
+        await offlineDatabase.activities.clear();
+        await offlineDatabase.inventory.clear();
+        await offlineDatabase.transactions.clear();
+        await offlineDatabase.expenses.clear();
+        await offlineDatabase.harvests.clear();
+        await offlineDatabase.sales.clear();
+        await offlineDatabase.crop_observations.clear();
+        await offlineDatabase.pending_operations.clear();
+      }
     );
-    await tx.objectStore('farms').clear();
-    await tx.objectStore('fields').clear();
-    await tx.objectStore('crop_plans').clear();
-    await tx.objectStore('purchases').clear();
-    await tx.objectStore('activities').clear();
-    await tx.objectStore('inventory').clear();
-    await tx.objectStore('expenses').clear();
-    await tx.done;
-    console.log('[IndexedDB] All persistent farm management records cleared.');
+    this.notifyListeners();
+    console.log('[Dexie] All persistent farm management records cleared.');
   }
 }
 

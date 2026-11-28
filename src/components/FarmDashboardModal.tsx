@@ -3,20 +3,20 @@ import {
   X,
   Tractor,
   Layers,
-  ShoppingBag,
   TrendingUp,
-  Clock,
-  Calendar,
-  CheckCircle2,
-  AlertCircle,
   Package,
   Mic,
   DollarSign,
   ChevronRight,
-  Sparkles
+  Sparkles,
+  RefreshCw,
+  AlertTriangle,
+  CheckCircle2,
+  CloudUpload
 } from 'lucide-react';
-import { LanguageCode, FarmSummary, Farm, CropPlan } from '../types';
+import { LanguageCode, FarmSummary, SyncStateSummary } from '../types';
 import { indexedDbService } from '../services/storage/indexedDbService';
+import { syncManager } from '../services/sync/syncManager';
 
 interface FarmDashboardModalProps {
   language: LanguageCode;
@@ -30,13 +30,25 @@ export const FarmDashboardModal: React.FC<FarmDashboardModalProps> = ({
   onClose
 }) => {
   const [summary, setSummary] = useState<FarmSummary | null>(null);
+  const [syncState, setSyncState] = useState<SyncStateSummary | null>(null);
   const [loading, setLoading] = useState(true);
 
+  const loadData = async () => {
+    const data = await indexedDbService.getFarmSummary();
+    const s = await syncManager.getSummary();
+    setSummary(data);
+    setSyncState(s);
+    setLoading(false);
+  };
+
   useEffect(() => {
-    indexedDbService.getFarmSummary().then((data) => {
-      setSummary(data);
-      setLoading(false);
-    });
+    loadData();
+    const unsubDb = indexedDbService.subscribe(() => loadData());
+    const unsubSync = syncManager.subscribe((s) => setSyncState(s));
+    return () => {
+      unsubDb();
+      unsubSync();
+    };
   }, []);
 
   const handleVoiceChip = (queryText: string) => {
@@ -45,6 +57,9 @@ export const FarmDashboardModal: React.FC<FarmDashboardModalProps> = ({
   };
 
   const evalItem = summary?.evaluations[0];
+  const fertRemaining = summary?.inventoryStock
+    .filter((i) => i.category === 'fertilizer')
+    .reduce((acc, i) => acc + i.recordedStock, 0) ?? 0;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-sm animate-fade-in">
@@ -56,24 +71,24 @@ export const FarmDashboardModal: React.FC<FarmDashboardModalProps> = ({
               <Tractor className="w-6 h-6" />
             </span>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-lg sm:text-xl font-bold font-serif leading-tight">
                   {language === 'te'
                     ? 'వ్యక్తిగత ఫామ్ మేనేజర్ డాష్ బోర్డ్'
                     : language === 'hi'
                     ? 'व्यक्तिगत फार्म मैनेजर डैशबोर्ड'
-                    : 'Personal Farm Manager & Intelligence'}
+                    : 'Personal Farm Intelligence Ledger'}
                 </h2>
                 <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-400 text-emerald-950 uppercase tracking-wider">
-                  Voice-First
+                  Real Local + Synced DB
                 </span>
               </div>
               <p className="text-xs text-emerald-100/80">
                 {language === 'te'
-                  ? 'మీ భూమి, సాగు ప్రణాళిక, ఎరువుల నిల్వలు మరియు ఖర్చుల సారాంశం'
+                  ? 'మీ వాస్తవ భూమి, సాగు ప్రణాళిక, ఇన్వెంటరీ, ఖర్చులు మరియు లాభనష్టాలు'
                   : language === 'hi'
-                  ? 'आपकी भूमि, फसल योजना, खाद-बीज स्टॉक और खर्च का विवरण'
-                  : 'Live summary of your land, cultivation plans, input stock, and expenses'}
+                  ? 'आपकी वास्तविक भूमि, फसल योजना, इन्वेंट्री, खर्च और मुनाफे का विवरण'
+                  : 'Verified IndexedDB records — zero estimated or fabricated placeholders'}
               </p>
             </div>
           </div>
@@ -88,63 +103,113 @@ export const FarmDashboardModal: React.FC<FarmDashboardModalProps> = ({
 
         {/* Content Body */}
         <div className="p-4 sm:p-6 overflow-y-auto space-y-6">
-          {loading ? (
+          {loading || !summary ? (
             <div className="p-12 text-center text-stone-500 text-sm">
               <span className="inline-block animate-spin mr-2">🌾</span>
-              Loading farm intelligence records...
+              Loading real farm ledger from IndexedDB...
             </div>
           ) : (
             <>
+              {/* Synchronization Banner */}
+              {syncState && (
+                <div className="p-3 rounded-2xl bg-stone-50 border border-stone-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2">
+                    {syncState.globalStatus === 'synchronized' ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+                    ) : syncState.conflictCount > 0 ? (
+                      <AlertTriangle className="w-4 h-4 text-red-600" />
+                    ) : (
+                      <CloudUpload className="w-4 h-4 text-amber-700" />
+                    )}
+                    <span className="font-bold text-stone-800 capitalize">
+                      Sync Status: {syncState.globalStatus.replace(/_/g, ' ')}
+                    </span>
+                    <span className="text-stone-500">
+                      • Pending: <strong>{syncState.pendingCount}</strong>
+                      {syncState.lastSyncTimestamp && (
+                        <> • Last Synced: {new Date(syncState.lastSyncTimestamp).toLocaleTimeString()}</>
+                      )}
+                    </span>
+                  </div>
+                  <button
+                    onClick={() => syncManager.syncNow(true)}
+                    disabled={syncState.isSyncing}
+                    className="px-3 py-1 rounded-lg bg-emerald-800 hover:bg-emerald-900 text-white font-bold text-[11px] flex items-center gap-1 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${syncState.isSyncing ? 'animate-spin' : ''}`} />
+                    <span>Sync Now</span>
+                  </button>
+                </div>
+              )}
+
               {/* Top Overview Metric Cards */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                 {/* Total Land */}
-                <div className="p-3.5 sm:p-4 rounded-2xl bg-emerald-50 border border-emerald-200/80 shadow-xs">
+                <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200/80 shadow-xs">
                   <div className="flex items-center justify-between text-emerald-800 text-xs font-semibold mb-1">
                     <span>{language === 'te' ? 'మొత్తం భూమి' : language === 'hi' ? 'कुल भूमि' : 'Total Land'}</span>
                     <Layers className="w-4 h-4 text-emerald-700" />
                   </div>
-                  <div className="text-xl sm:text-2xl font-black text-emerald-950 font-serif">
-                    {summary?.totalLandAcres || 2} <span className="text-xs font-normal">Acres</span>
+                  <div className="text-xl font-black text-emerald-950 font-serif">
+                    {summary.totalLandAcres} <span className="text-xs font-normal">Acres</span>
                   </div>
-                  <span className="text-[10px] text-stone-500 font-medium">Recorded farm area</span>
+                  <span className="text-[10px] text-stone-500 font-medium">
+                    {summary.activeFieldsCount} field(s) • {summary.activeFarmsCount} farm(s)
+                  </span>
                 </div>
 
                 {/* Active Crop */}
-                <div className="p-3.5 sm:p-4 rounded-2xl bg-amber-50 border border-amber-200/80 shadow-xs">
+                <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200/80 shadow-xs">
                   <div className="flex items-center justify-between text-amber-800 text-xs font-semibold mb-1">
-                    <span>{language === 'te' ? 'ప్రస్తుత పంట' : language === 'hi' ? 'वर्तमान फसल' : 'Active Crop'}</span>
+                    <span>{language === 'te' ? 'పంటలు' : language === 'hi' ? 'फसलें' : 'Crops'}</span>
                     <Tractor className="w-4 h-4 text-amber-700" />
                   </div>
-                  <div className="text-xl sm:text-2xl font-black text-amber-950 font-serif truncate">
-                    {summary?.cropsPlanted[0] || 'Chilli'}
+                  <div className="text-lg font-black text-amber-950 font-serif truncate">
+                    {summary.cropsPlanted.length > 0 ? summary.cropsPlanted.join(', ') : 'None yet'}
                   </div>
                   <span className="text-[10px] text-stone-500 font-medium truncate">
-                    {evalItem?.currentCropStage || 'Vegetative Stage'}
+                    {evalItem?.currentCropStage || 'Register via voice'}
                   </span>
                 </div>
 
                 {/* Total Expenses */}
-                <div className="p-3.5 sm:p-4 rounded-2xl bg-rose-50 border border-rose-200/80 shadow-xs">
+                <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200/80 shadow-xs">
                   <div className="flex items-center justify-between text-rose-800 text-xs font-semibold mb-1">
-                    <span>{language === 'te' ? 'మొత్తం ఖర్చు' : language === 'hi' ? 'कुल खर्च' : 'Total Spent'}</span>
+                    <span>{language === 'te' ? 'ఖర్చులు' : language === 'hi' ? 'कुल खर्च' : 'Expenses'}</span>
                     <DollarSign className="w-4 h-4 text-rose-700" />
                   </div>
-                  <div className="text-xl sm:text-2xl font-black text-rose-950 font-serif">
-                    ₹{summary?.totalExpenditure || 4500}
+                  <div className="text-xl font-black text-rose-950 font-serif">
+                    ₹{summary.totalExpenditure}
                   </div>
-                  <span className="text-[10px] text-stone-500 font-medium">Recorded so far</span>
+                  <span className="text-[10px] text-stone-500 font-medium">Actual recorded</span>
                 </div>
 
-                {/* Remaining Fertilizer Stock */}
-                <div className="p-3.5 sm:p-4 rounded-2xl bg-teal-50 border border-teal-200/80 shadow-xs">
+                {/* Revenue & Profit */}
+                <div className="p-3.5 rounded-2xl bg-blue-50 border border-blue-200/80 shadow-xs">
+                  <div className="flex items-center justify-between text-blue-800 text-xs font-semibold mb-1">
+                    <span>{language === 'te' ? 'ఆదాయం / లాభం' : language === 'hi' ? 'बिक्री / लाभ' : 'Revenue / Net'}</span>
+                    <TrendingUp className="w-4 h-4 text-blue-700" />
+                  </div>
+                  <div className="text-lg font-black text-blue-950 font-serif">
+                    ₹{summary.totalRevenue}
+                  </div>
+                  <span className={`text-[10px] font-bold ${summary.profitLoss >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                    Net: {summary.profitLoss >= 0 ? '+' : '-'}₹{Math.abs(summary.profitLoss)}
+                  </span>
+                </div>
+
+                {/* Fertilizer Stock */}
+                <div className="p-3.5 rounded-2xl bg-teal-50 border border-teal-200/80 shadow-xs">
                   <div className="flex items-center justify-between text-teal-800 text-xs font-semibold mb-1">
-                    <span>{language === 'te' ? 'ఎరువు నిల్వ' : language === 'hi' ? 'खाद स्टॉक' : 'Fertilizer Stock'}</span>
+                    <span>{language === 'te' ? 'ఎరువు నిల్వ' : language === 'hi' ? 'खाद स्टॉक' : 'Fert. Stock'}</span>
                     <Package className="w-4 h-4 text-teal-700" />
                   </div>
-                  <div className="text-xl sm:text-2xl font-black text-teal-950 font-serif">
-                    {evalItem?.fertilizerStockRemaining ?? 12} <span className="text-xs font-normal">kg</span>
+                  <div className="text-xl font-black text-teal-950 font-serif">
+                    {fertRemaining} <span className="text-xs font-normal">kg</span>
                   </div>
-                  <span className="text-[10px] text-stone-500 font-medium">Recorded available</span>
+                  <span className="text-[10px] text-stone-500 font-medium">
+                    {summary.lowStockItems.length > 0 ? `Low: ${summary.lowStockItems[0]}` : 'Verified ledger'}
+                  </span>
                 </div>
               </div>
 
@@ -195,7 +260,7 @@ export const FarmDashboardModal: React.FC<FarmDashboardModalProps> = ({
 
               {/* Recorded Input Inventory Stock Table */}
               <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between flex-wrap gap-1">
                   <h3 className="text-xs sm:text-sm font-bold text-emerald-950 uppercase tracking-wider flex items-center gap-1.5">
                     <Package className="w-4 h-4 text-emerald-700" />
                     <span>
@@ -203,11 +268,11 @@ export const FarmDashboardModal: React.FC<FarmDashboardModalProps> = ({
                         ? 'ఇన్వెంటరీ నిల్వలు (రికార్డెడ్ స్టాక్)'
                         : language === 'hi'
                         ? 'इनपुट इन्वेंट्री (दर्ज स्टॉक)'
-                        : 'Recorded Input Inventory Stock'}
+                        : 'Persistent Inventory Ledger'}
                     </span>
                   </h3>
                   <span className="text-[11px] text-stone-500">
-                    Closing = Purchases − Recorded Usage
+                    Closing = Opening + Purchases + Returns + TransfersIn − Usage − TransfersOut − Losses
                   </span>
                 </div>
 
@@ -217,22 +282,29 @@ export const FarmDashboardModal: React.FC<FarmDashboardModalProps> = ({
                       <tr>
                         <th className="p-3">Item Name</th>
                         <th className="p-3">Category</th>
-                        <th className="p-3 text-right">Purchased</th>
-                        <th className="p-3 text-right">Used</th>
-                        <th className="p-3 text-right">Recorded Remaining</th>
+                        <th className="p-3 text-right">Opening + Purchased</th>
+                        <th className="p-3 text-right">Used / Losses</th>
+                        <th className="p-3 text-right">Closing Stock</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-stone-100">
-                      {summary && summary.inventoryStock.length > 0 ? (
+                      {summary.inventoryStock.length > 0 ? (
                         summary.inventoryStock.map((item, idx) => (
-                          <tr key={idx} className="hover:bg-emerald-50/50">
-                            <td className="p-3 font-semibold text-emerald-950">{item.itemName}</td>
+                          <tr key={item.id || idx} className="hover:bg-emerald-50/50">
+                            <td className="p-3 font-semibold text-emerald-950">
+                              {item.itemName}
+                              {item.isLowStock && (
+                                <span className="ml-2 px-1.5 py-0.5 text-[9px] font-bold bg-amber-100 text-amber-800 rounded">
+                                  Low
+                                </span>
+                              )}
+                            </td>
                             <td className="p-3 text-stone-600 capitalize">{item.category}</td>
                             <td className="p-3 text-right text-stone-700">
-                              {item.recordedStock + 8} {item.unit}
+                              {+(item.openingStock + item.purchasedQuantity + item.returnedQuantity + item.transfersInQuantity).toFixed(2)} {item.unit}
                             </td>
                             <td className="p-3 text-right text-stone-700">
-                              8 {item.unit}
+                              {+(item.usedQuantity + item.lossesQuantity + item.transfersOutQuantity).toFixed(2)} {item.unit}
                             </td>
                             <td className="p-3 text-right font-bold text-emerald-800">
                               {item.recordedStock} {item.unit}
@@ -241,11 +313,9 @@ export const FarmDashboardModal: React.FC<FarmDashboardModalProps> = ({
                         ))
                       ) : (
                         <tr>
-                          <td className="p-3 font-semibold text-emerald-950">Fertilizer (DAP/Urea)</td>
-                          <td className="p-3 text-stone-600">Fertilizer</td>
-                          <td className="p-3 text-right text-stone-700">20 kg</td>
-                          <td className="p-3 text-right text-stone-700">8 kg</td>
-                          <td className="p-3 text-right font-bold text-emerald-800">12 kg</td>
+                          <td colSpan={5} className="p-6 text-center text-stone-500 italic">
+                            No inventory recorded yet. Speak "I bought 20 kg of Urea for ₹500" to log your first entry.
+                          </td>
                         </tr>
                       )}
                     </tbody>
@@ -296,64 +366,20 @@ export const FarmDashboardModal: React.FC<FarmDashboardModalProps> = ({
                     onClick={() =>
                       handleVoiceChip(
                         language === 'te'
-                          ? 'నేను ఇప్పటివరకు ఎంత ఖర్చు చేశాను?'
+                          ? 'నా లాభం మరియు ఖర్చులు చెప్పండి'
                           : language === 'hi'
-                          ? 'मैंने कितना पैसा खर्च किया है?'
-                          : 'How much money have I spent?'
+                          ? 'मेरा मुनाफा और खर्च बताएं'
+                          : 'What is my profit or loss?'
                       )
                     }
                     className="p-3 rounded-xl bg-white hover:bg-emerald-50 border border-stone-200 hover:border-emerald-300 text-left text-xs font-semibold text-emerald-950 flex items-center justify-between transition group"
                   >
                     <span>
                       "{language === 'te'
-                        ? 'నేను ఎంత ఖర్చు చేశాను?'
+                        ? 'నా లాభం మరియు ఖర్చులు చెప్పండి'
                         : language === 'hi'
-                        ? 'मैंने कितना पैसा खर्च किया है?'
-                        : 'How much money have I spent?'}"
-                    </span>
-                    <ChevronRight className="w-4 h-4 text-emerald-700 group-hover:translate-x-0.5 transition-transform" />
-                  </button>
-
-                  <button
-                    onClick={() =>
-                      handleVoiceChip(
-                        language === 'te'
-                          ? 'నేను సాగు ప్రణాళిక ప్రకారం వెళ్తున్నానా?'
-                          : language === 'hi'
-                          ? 'क्या मैं फसल योजना के अनुसार काम कर रहा हूँ?'
-                          : 'Am I following my crop plan?'
-                      )
-                    }
-                    className="p-3 rounded-xl bg-white hover:bg-emerald-50 border border-stone-200 hover:border-emerald-300 text-left text-xs font-semibold text-emerald-950 flex items-center justify-between transition group"
-                  >
-                    <span>
-                      "{language === 'te'
-                        ? 'సాగు ప్రణాళిక ప్రకారం వెళ్తున్నానా?'
-                        : language === 'hi'
-                        ? 'क्या मैं फसल योजना के अनुसार काम कर रहा हूँ?'
-                        : 'Am I following my crop plan?'}"
-                    </span>
-                    <ChevronRight className="w-4 h-4 text-emerald-700 group-hover:translate-x-0.5 transition-transform" />
-                  </button>
-
-                  <button
-                    onClick={() =>
-                      handleVoiceChip(
-                        language === 'te'
-                          ? 'తర్వాత ఏమి చేయాలి?'
-                          : language === 'hi'
-                          ? 'अब मुझे आगे क्या करना चाहिए?'
-                          : 'What should I do next?'
-                      )
-                    }
-                    className="p-3 rounded-xl bg-white hover:bg-emerald-50 border border-stone-200 hover:border-emerald-300 text-left text-xs font-semibold text-emerald-950 flex items-center justify-between transition group"
-                  >
-                    <span>
-                      "{language === 'te'
-                        ? 'తర్వాత ఏమి చేయాలి?'
-                        : language === 'hi'
-                        ? 'आगे क्या करना चाहिए?'
-                        : 'What should I do next?'}"
+                        ? 'मेरा मुनाफा और खर्च बताएं'
+                        : 'What is my profit or loss?'}"
                     </span>
                     <ChevronRight className="w-4 h-4 text-emerald-700 group-hover:translate-x-0.5 transition-transform" />
                   </button>

@@ -149,12 +149,20 @@ export class SpeechSynthesisService {
     return cleaned.length > 0 ? cleaned : [text];
   }
 
+  public hasLocalVoiceForLanguage(language: LanguageCode): boolean {
+    return this.getAvailableVoicesForLanguage(language).length > 0;
+  }
+
+  public isLanguageSpeakable(language: LanguageCode, isOnline: boolean): boolean {
+    if (isOnline && typeof Audio !== 'undefined') return true;
+    return this.hasLocalVoiceForLanguage(language);
+  }
+
   /**
    * Main Speak Method:
-   * Plays the complete response aloud.
-   * Priority 1: High-Fidelity Online Indic TTS (/api/tts)
-   * Priority 2: Browser SpeechSynthesis Fallback
-   * Priority 3: Melodic Web Audio notification
+   * Plays the complete response aloud without ever pretending Speaking if no voice is available.
+   * Priority 1: Online Indic TTS (/api/tts) when online
+   * Priority 2: Installed Browser SpeechSynthesis voice matching the language
    */
   public async speak(
     text: string,
@@ -166,16 +174,15 @@ export class SpeechSynthesisService {
       onError?: (error: string) => void;
       rate?: number;
       pitch?: number;
+      isOnline?: boolean;
     }
   ): Promise<void> {
     console.log(`[Kisan Voice TTS] Request to speak in [${language}]: "${text.slice(0, 60)}..."`);
 
-    // Ensure audio permissions are active
     if (!this.isAudioUnlocked) {
       await this.unlockAudio();
     }
 
-    // Cancel any currently playing speech immediately
     this.cancel();
 
     this.onStartCallback = options?.onStart;
@@ -193,13 +200,10 @@ export class SpeechSynthesisService {
     }
 
     this.isSpeakingActive = true;
-    if (this.onStartCallback) this.onStartCallback();
-
-    // Start playing first segment
-    this.playNextSegment(options?.rate || 0.95, options?.pitch || 1.0);
+    this.playNextSegment(options?.rate || 0.95, options?.pitch || 1.0, options?.isOnline ?? true);
   }
 
-  private async playNextSegment(rate: number, pitch: number): Promise<void> {
+  private async playNextSegment(rate: number, pitch: number, isOnline: boolean): Promise<void> {
     if (!this.isSpeakingActive) {
       return;
     }
@@ -216,29 +220,41 @@ export class SpeechSynthesisService {
     const segmentText = this.queuedSegments[this.currentSegmentIndex];
     console.log(`[Kisan Voice TTS] Speaking segment ${this.currentSegmentIndex + 1}/${this.queuedSegments.length}: "${segmentText}"`);
 
-    // PRIORITY 1: High-Fidelity Online TTS via /api/tts
-    const onlineSuccess = await this.tryPlayOnlineTTS(segmentText, this.currentLanguage, rate);
-    if (onlineSuccess) {
-      return;
+    // PRIORITY 1: High-Fidelity Online TTS via /api/tts when online
+    if (isOnline) {
+      const onlineSuccess = await this.tryPlayOnlineTTS(segmentText, this.currentLanguage, rate, isOnline);
+      if (onlineSuccess) {
+        return;
+      }
     }
 
-    // PRIORITY 2: Browser Native SpeechSynthesis Fallback
-    const browserSuccess = this.tryPlayBrowserSpeechSynthesis(segmentText, this.currentLanguage, rate, pitch);
-    if (browserSuccess) {
-      return;
+    // PRIORITY 2: Genuine Browser Native SpeechSynthesis voice (only if matching voice is actually installed!)
+    const matchingVoices = this.getAvailableVoicesForLanguage(this.currentLanguage);
+    if (matchingVoices.length > 0 || (this.currentLanguage === 'en' && this.synth)) {
+      const browserSuccess = this.tryPlayBrowserSpeechSynthesis(segmentText, this.currentLanguage, rate, pitch, isOnline);
+      if (browserSuccess) {
+        return;
+      }
     }
 
-    // PRIORITY 3: Chime confirmation if audio engines cannot render this language
-    console.warn('[Kisan Voice TTS] Audio engine unable to render speech. Emitting alert chime.');
-    await this.testSpeakers();
-    this.currentSegmentIndex++;
-    this.playNextSegment(rate, pitch);
+    // Never pretend audio played when no TTS engine/voice is available
+    console.warn(`[Kisan Voice TTS] No audio voice installed or reachable for "${this.currentLanguage}". Surfacing text notice.`);
+    this.isSpeakingActive = false;
+    this.queuedSegments = [];
+    this.currentSegmentIndex = 0;
+    const langName = getLanguageInfo(this.currentLanguage).name;
+    if (this.onErrorCallback) {
+      this.onErrorCallback(`No offline ${langName} TTS voice installed on this device. Response is shown in chat text.`);
+    }
+    if (this.onEndCallback) {
+      this.onEndCallback();
+    }
   }
 
   /**
    * Try playing online high-fidelity MP3 speech from /api/tts
    */
-  private tryPlayOnlineTTS(text: string, language: LanguageCode, rate: number): Promise<boolean> {
+  private tryPlayOnlineTTS(text: string, language: LanguageCode, rate: number, isOnline: boolean): Promise<boolean> {
     return new Promise((resolve) => {
       if (typeof Audio === 'undefined') {
         return resolve(false);
@@ -262,26 +278,28 @@ export class SpeechSynthesisService {
 
       audio.onplay = () => {
         console.log('[Kisan Voice TTS] Online audio playback started.');
+        if (this.currentSegmentIndex === 0 && this.onStartCallback) {
+          this.onStartCallback();
+        }
       };
 
       audio.onended = () => {
         cleanup();
         console.log('[Kisan Voice TTS] Online audio segment finished.');
         this.currentSegmentIndex++;
-        this.playNextSegment(rate, 1.0);
+        this.playNextSegment(rate, 1.0, isOnline);
         resolve(true);
       };
 
       audio.onerror = (e) => {
         cleanup();
-        console.warn('[Kisan Voice TTS] Online TTS fetch failed, switching to browser fallback:', e);
+        console.warn('[Kisan Voice TTS] Online TTS fetch failed, switching to local voice check:', e);
         resolve(false);
       };
 
-      // Play audio
       audio.play().catch((err) => {
         cleanup();
-        console.warn('[Kisan Voice TTS] Online audio.play() was prevented by browser:', err.message);
+        console.warn('[Kisan Voice TTS] Online audio.play() prevented:', err.message);
         resolve(false);
       });
     });
@@ -290,7 +308,7 @@ export class SpeechSynthesisService {
   /**
    * Try playing through browser SpeechSynthesis
    */
-  private tryPlayBrowserSpeechSynthesis(text: string, language: LanguageCode, rate: number, pitch: number): boolean {
+  private tryPlayBrowserSpeechSynthesis(text: string, language: LanguageCode, rate: number, pitch: number, isOnline: boolean): boolean {
     if (!this.synth) {
       return false;
     }
@@ -302,28 +320,27 @@ export class SpeechSynthesisService {
       utterance.rate = rate;
       utterance.pitch = pitch;
 
-      // Select compatible voice
       const matchingVoices = this.getAvailableVoicesForLanguage(language);
       if (matchingVoices.length > 0) {
         const preferred = matchingVoices.find((v) => !v.localService || v.name.includes('Natural') || v.name.includes('Google'));
         utterance.voice = preferred || matchingVoices[0];
         console.log(`[Kisan Voice TTS] Browser voice selected: "${utterance.voice.name}" (${utterance.voice.lang})`);
-      } else {
-        console.log(`[Kisan Voice TTS] No specific browser voice found for ${langInfo.speechCode}, using system default.`);
       }
 
-      // CRITICAL: Prevent Chromium garbage collection bug
       this.activeUtterance = utterance;
 
       utterance.onstart = () => {
         console.log('[Kisan Voice TTS] Browser SpeechSynthesis started.');
+        if (this.currentSegmentIndex === 0 && this.onStartCallback) {
+          this.onStartCallback();
+        }
       };
 
       utterance.onend = () => {
         this.activeUtterance = null;
         console.log('[Kisan Voice TTS] Browser SpeechSynthesis finished segment.');
         this.currentSegmentIndex++;
-        this.playNextSegment(rate, pitch);
+        this.playNextSegment(rate, pitch, isOnline);
       };
 
       utterance.onerror = (event) => {
@@ -334,7 +351,7 @@ export class SpeechSynthesisService {
         }
         console.warn('[Kisan Voice TTS] Utterance error:', event.error);
         this.currentSegmentIndex++;
-        this.playNextSegment(rate, pitch);
+        this.playNextSegment(rate, pitch, isOnline);
       };
 
       this.synth.speak(utterance);

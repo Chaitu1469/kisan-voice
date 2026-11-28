@@ -1,4 +1,5 @@
 {
+  "farmer_profiles": [],
   "farms": [],
   "fields": [],
   "crop_plans": [],
@@ -8,5 +9,12 @@
   "transactions": [],
   "expenses": [],
   "harvests": [],
-  "sales": []
+  "sales": [],
+  "crop_observations": [],
+  "processed_keys": [
+    "uuid-1795861720308-001",
+    "uuid-1795861721975-del",
+    "uuid-1795861898941-001",
+    "uuid-1795861903805-del"
+  ]
 }

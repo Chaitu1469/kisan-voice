@@ -49,7 +49,33 @@ export const WeatherAdvisoryCard: React.FC<WeatherAdvisoryCardProps> = ({
     );
   }
 
-  if (!weather) return null;
+  if (!weather) {
+    return (
+      <div className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200/80 shadow-xs flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="h-10 w-10 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+            <AlertCircle className="w-5 h-5" />
+          </div>
+          <div>
+            <h4 className="text-xs font-bold text-amber-950">
+              {language === 'te'
+                ? `${district} లైవ్ వాతావరణం అందుబాటులో లేదు`
+                : language === 'hi'
+                ? `${district} का लाइव मौसम उपलब्ध नहीं है`
+                : `Live weather unavailable for ${district}`}
+            </h4>
+            <p className="text-[11px] text-amber-900/80">
+              {language === 'te'
+                ? 'ఇంటర్నెట్ పునరుద్ధరించబడిన తర్వాత తాజా వాతావరణ సమాచారం కనిపిస్తుంది.'
+                : language === 'hi'
+                ? 'इंटरनेट जुड़ने पर लाइव मौसम डेटा स्वतः दिखाई देगा।'
+                : 'Live weather cannot currently be retrieved. Reconnect to view verified IMD/Open-Meteo forecasts.'}
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const advisory =
     language === 'te'

@@ -83,14 +83,22 @@ export class SpeechRecognitionService {
    * Synchronize Master State:
    * When state is not LISTENING, recognition is strictly suspended.
    */
+  private isListeningState(state: MasterConversationState): boolean {
+    return (
+      state === 'LISTENING' ||
+      state === 'WAITING_FOR_CONFIRMATION' ||
+      state === 'WAITING_FOR_CLARIFICATION'
+    );
+  }
+
   public setState(state: MasterConversationState): void {
     const prevState = this.currentState;
     this.currentState = state;
     console.log(`[SpeechRecognition] State transition: ${prevState} -> ${state} (Session #${this.currentSessionId}, isPaused: ${this.isPaused})`);
 
-    if (state === 'LISTENING' || state === 'WAITING_FOR_CONFIRMATION') {
+    if (this.isListeningState(state)) {
       this.isPaused = false;
-    } else if (state === 'PROCESSING' || state === 'SPEAKING' || state === 'IDLE' || state === 'ERROR') {
+    } else {
       this.pauseRecognition(`state_${state.toLowerCase()}`);
     }
   }
@@ -213,8 +221,9 @@ export class SpeechRecognitionService {
         // Expected when paused during assistant speech
         console.log('[SpeechRecognition] Recognition aborted as expected for half-duplex turn-taking.');
       } else if (event.error === 'network') {
+        this.isPaused = true;
         if (this.onError) {
-          this.onError('Network connection error for speech recognition.', false);
+          this.onError('Browser speech recognition requires internet connectivity. Offline local commands & chat are available via the text input box.', false);
         }
       }
     };
@@ -223,8 +232,8 @@ export class SpeechRecognitionService {
       this.isRunning = false;
       console.log(`[SpeechRecognition] onend fired (Session #${this.currentSessionId}, isSessionActive: ${this.isSessionActive}, isPaused: ${this.isPaused}, state: ${this.currentState})`);
 
-      // STRICT GUARD: Do NOT auto-restart if paused, if session is inactive, or if NOT in LISTENING/WAITING_FOR_CONFIRMATION state!
-      const canListen = this.currentState === 'LISTENING' || this.currentState === 'WAITING_FOR_CONFIRMATION';
+      // STRICT GUARD: Do NOT auto-restart if paused, if session is inactive, or if NOT in listening state!
+      const canListen = this.isListeningState(this.currentState);
       if (!this.isSessionActive || this.isPaused || !canListen) {
         console.log(`[SpeechRecognition] onend: Skipped restart because state is [${this.currentState}], isPaused: ${this.isPaused}.`);
         if (this.onStateChange) this.onStateChange('idle');
@@ -235,7 +244,7 @@ export class SpeechRecognitionService {
       if (!this.isRestarting) {
         this.isRestarting = true;
         setTimeout(() => {
-          const stillCanListen = this.currentState === 'LISTENING' || this.currentState === 'WAITING_FOR_CONFIRMATION';
+          const stillCanListen = this.isListeningState(this.currentState);
           if (this.isSessionActive && !this.isPaused && stillCanListen) {
             this.safeStartRecognition();
           } else {
@@ -278,8 +287,8 @@ export class SpeechRecognitionService {
 
     if (fullText.length === 0) return;
 
-    // 1. REJECT if not in active LISTENING or WAITING_FOR_CONFIRMATION state or paused
-    const canAcceptTurn = this.currentState === 'LISTENING' || this.currentState === 'WAITING_FOR_CONFIRMATION';
+    // 1. REJECT if not in active listening state or paused
+    const canAcceptTurn = this.isListeningState(this.currentState);
     if (!this.isSessionActive || this.isPaused || !canAcceptTurn) {
       console.warn(`[SpeechRecognition] finalizeTurn REJECTED transcript "${fullText}" because state is [${this.currentState}], isPaused: ${this.isPaused}`);
       return;

@@ -25,12 +25,28 @@ function loadFarmData() {
   try {
     if (fs.existsSync(DATA_FILE)) {
       const raw = fs.readFileSync(DATA_FILE, 'utf-8');
-      return JSON.parse(raw);
+      const parsed = JSON.parse(raw);
+      return {
+        farmer_profiles: parsed.farmer_profiles || [],
+        farms: parsed.farms || [],
+        fields: parsed.fields || [],
+        crop_plans: parsed.crop_plans || [],
+        purchases: parsed.purchases || [],
+        activities: parsed.activities || [],
+        inventory: parsed.inventory || [],
+        transactions: parsed.transactions || [],
+        expenses: parsed.expenses || [],
+        harvests: parsed.harvests || [],
+        sales: parsed.sales || [],
+        crop_observations: parsed.crop_observations || [],
+        processed_keys: parsed.processed_keys || []
+      };
     }
   } catch (e) {
     console.error('[Server DB] Error reading farmData.json:', e.message);
   }
   return {
+    farmer_profiles: [],
     farms: [],
     fields: [],
     crop_plans: [],
@@ -40,7 +56,9 @@ function loadFarmData() {
     transactions: [],
     expenses: [],
     harvests: [],
-    sales: []
+    sales: [],
+    crop_observations: [],
+    processed_keys: []
   };
 }
 
@@ -465,47 +483,190 @@ app.get('/api/summary', (req, res) => {
   });
 });
 
-// 11. Bidirectional Client-Server Synchronization
+// 11. Live Weather Endpoint (Open-Meteo Real Data, Zero Fabrication)
+app.get('/api/weather', async (req, res) => {
+  const lat = req.query.lat || '16.3067';
+  const lon = req.query.lon || '80.4365';
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5000);
+    const response = await fetch(
+      `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lon)}&current=temperature_2m,relative_humidity_2m,precipitation,wind_speed_10m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=Asia%2FKolkata`,
+      { signal: controller.signal }
+    );
+    clearTimeout(timeoutId);
+    if (!response.ok) {
+      return res.status(503).json({ available: false, error: 'Live weather provider returned an error' });
+    }
+    const weatherJson = await response.json();
+    res.json({ available: true, ...weatherJson });
+  } catch (err) {
+    res.status(503).json({
+      available: false,
+      error: 'Live weather cannot currently be retrieved',
+      details: err.message
+    });
+  }
+});
+
+// 12. Queued Sync Operations Processor (UUID Idempotency + Version Conflict Detection)
+app.post('/api/sync/operations', (req, res) => {
+  const operations = Array.isArray(req.body?.operations) ? req.body.operations : [];
+  const data = loadFarmData();
+  const results = [];
+
+  const collectionMap = {
+    farmer_profile: 'farmer_profiles',
+    farm: 'farms',
+    field: 'fields',
+    crop_plan: 'crop_plans',
+    purchase: 'purchases',
+    activity: 'activities',
+    inventory: 'inventory',
+    harvest: 'harvests',
+    sale: 'sales',
+    crop_observation: 'crop_observations'
+  };
+
+  for (const op of operations) {
+    try {
+      const colName = collectionMap[op.entityType];
+      if (!colName) {
+        results.push({ opId: op.id, status: 'error', reason: `Unsupported entityType: ${op.entityType}` });
+        continue;
+      }
+
+      // Check idempotency key to prevent double-counting
+      if (op.idempotencyKey && data.processed_keys.includes(op.idempotencyKey)) {
+        results.push({ opId: op.id, status: 'duplicate' });
+        continue;
+      }
+
+      const list = data[colName];
+      const existingIdx = list.findIndex((item) => item.id === op.entityId);
+      const existing = existingIdx >= 0 ? list[existingIdx] : null;
+
+      if (op.operation === 'delete') {
+        if (existingIdx >= 0) {
+          list.splice(existingIdx, 1);
+        }
+        if (op.entityType === 'purchase') {
+          data.expenses = data.expenses.filter((e) => e.refPurchaseId !== op.entityId);
+        } else if (op.entityType === 'activity') {
+          data.expenses = data.expenses.filter((e) => e.refActivityId !== op.entityId);
+        }
+        if (op.idempotencyKey) data.processed_keys.push(op.idempotencyKey);
+        results.push({ opId: op.id, status: 'synced' });
+        continue;
+      }
+
+      // Upsert with optimistic version conflict detection
+      const incoming = op.payload || {};
+      if (
+        existing &&
+        existing.version &&
+        incoming.version &&
+        existing.version > incoming.version &&
+        !incoming.forceOverwrite
+      ) {
+        results.push({
+          opId: op.id,
+          status: 'conflict',
+          serverRecord: existing,
+          reason: `Server record version (${existing.version}) is newer than local (${incoming.version}).`
+        });
+        continue;
+      }
+
+      const cleanPayload = { ...incoming, syncStatus: 'synced', lastSyncedAt: Date.now() };
+      delete cleanPayload.forceOverwrite;
+
+      if (existingIdx >= 0) {
+        list[existingIdx] = cleanPayload;
+      } else {
+        list.push(cleanPayload);
+      }
+
+      // Mirror purchase/activity expense cleanly without duplication
+      if (op.entityType === 'purchase' && cleanPayload.totalCost > 0) {
+        const expId = `exp-pur-${cleanPayload.id}`;
+        if (!data.expenses.some((e) => e.id === expId || e.refPurchaseId === cleanPayload.id)) {
+          data.expenses.push({
+            id: expId,
+            date: cleanPayload.date,
+            timestamp: cleanPayload.timestamp,
+            category: cleanPayload.category,
+            amount: cleanPayload.totalCost,
+            crop: cleanPayload.crop,
+            description: `Purchase: ${cleanPayload.itemName} (${cleanPayload.quantity} ${cleanPayload.unit})`,
+            refPurchaseId: cleanPayload.id
+          });
+        }
+      } else if (op.entityType === 'activity' && cleanPayload.cost > 0) {
+        const expId = `exp-act-${cleanPayload.id}`;
+        if (!data.expenses.some((e) => e.id === expId || e.refActivityId === cleanPayload.id)) {
+          data.expenses.push({
+            id: expId,
+            date: cleanPayload.date,
+            timestamp: cleanPayload.timestamp,
+            category: cleanPayload.activityType === 'labour' ? 'labour' : 'other',
+            amount: cleanPayload.cost,
+            crop: cleanPayload.crop,
+            description: cleanPayload.notes || cleanPayload.activityType,
+            refActivityId: cleanPayload.id
+          });
+        }
+      }
+
+      if (op.idempotencyKey) data.processed_keys.push(op.idempotencyKey);
+      results.push({ opId: op.id, status: 'synced' });
+    } catch (opErr) {
+      results.push({ opId: op.id, status: 'error', reason: opErr.message });
+    }
+  }
+
+  // Keep processed_keys bounded to last 5000 keys
+  if (data.processed_keys.length > 5000) {
+    data.processed_keys = data.processed_keys.slice(-5000);
+  }
+
+  saveFarmData(data);
+  res.json({ success: true, results, syncedAt: Date.now() });
+});
+
+// 13. Bidirectional Client-Server Synchronization (Legacy Snapshot Endpoint)
 app.post('/api/sync', (req, res) => {
   const clientPayload = req.body || {};
   const data = loadFarmData();
 
-  // Merge farms
-  if (Array.isArray(clientPayload.farms)) {
-    clientPayload.farms.forEach((cf) => {
-      if (!data.farms.some((sf) => sf.id === cf.id)) data.farms.push(cf);
+  const mergeById = (targetArr, sourceArr) => {
+    if (!Array.isArray(sourceArr)) return;
+    sourceArr.forEach((item) => {
+      if (!item || !item.id) return;
+      const idx = targetArr.findIndex((s) => s.id === item.id);
+      if (idx === -1) {
+        targetArr.push(item);
+      } else if ((item.updatedAt || 0) >= (targetArr[idx].updatedAt || 0)) {
+        targetArr[idx] = item;
+      }
     });
-  }
+  };
 
-  // Merge crop plans
-  if (Array.isArray(clientPayload.crop_plans)) {
-    clientPayload.crop_plans.forEach((cp) => {
-      if (!data.crop_plans.some((sp) => sp.id === cp.id)) data.crop_plans.push(cp);
-    });
-  }
+  mergeById(data.farms, clientPayload.farms);
+  mergeById(data.fields, clientPayload.fields);
+  mergeById(data.crop_plans, clientPayload.crop_plans);
+  mergeById(data.purchases, clientPayload.purchases);
+  mergeById(data.activities, clientPayload.activities);
+  mergeById(data.harvests, clientPayload.harvests);
+  mergeById(data.sales, clientPayload.sales);
 
-  // Merge purchases
-  if (Array.isArray(clientPayload.purchases)) {
-    clientPayload.purchases.forEach((cp) => {
-      if (!data.purchases.some((sp) => sp.id === cp.id)) data.purchases.push(cp);
-    });
-  }
-
-  // Merge activities
-  if (Array.isArray(clientPayload.activities)) {
-    clientPayload.activities.forEach((ca) => {
-      if (!data.activities.some((sa) => sa.id === ca.id)) data.activities.push(ca);
-    });
-  }
-
-  // Merge inventory
   if (Array.isArray(clientPayload.inventory)) {
     clientPayload.inventory.forEach((ci) => {
       const existing = data.inventory.find((si) => si.itemName.toLowerCase() === ci.itemName.toLowerCase());
       if (!existing) {
         data.inventory.push(ci);
-      } else {
-        existing.recordedStock = ci.recordedStock;
+      } else if ((ci.lastUpdated || 0) >= (existing.lastUpdated || 0)) {
+        Object.assign(existing, ci);
       }
     });
   }

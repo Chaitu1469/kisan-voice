@@ -11,16 +11,35 @@ export class WeatherService {
     const lon = district?.lon || 80.4365;
 
     try {
-      // Open-Meteo free API - no API key needed
-      const response = await fetch(
-        `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,precipitation,wind_speed_10m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=Asia%2FKolkata`
-      );
+      // Query real configured backend weather proxy first, fallback to direct Open-Meteo API
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 5000);
 
-      if (!response.ok) {
-        throw new Error('Weather API returned error');
+      let response: Response | null = null;
+      try {
+        response = await fetch(`/api/weather?lat=${lat}&lon=${lon}`, { signal: controller.signal });
+        if (!response.ok) response = null;
+      } catch {
+        response = null;
+      }
+
+      if (!response) {
+        response = await fetch(
+          `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,precipitation,wind_speed_10m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=Asia%2FKolkata`,
+          { signal: controller.signal }
+        );
+      }
+
+      clearTimeout(timeoutId);
+
+      if (!response || !response.ok) {
+        return null;
       }
 
       const data = await response.json();
+      if (data.available === false || !data.current) {
+        return null;
+      }
       const current = data.current;
       const daily = data.daily;
 
@@ -29,7 +48,7 @@ export class WeatherService {
       // Generate region & weather-specific agricultural advisory
       const advice = this.generateAgriAdvice(current.temperature_2m, current.precipitation, current.relative_humidity_2m);
 
-      const forecastList = (daily.time || []).slice(0, 3).map((date: string, i: number) => ({
+      const forecastList = (daily?.time || []).slice(0, 3).map((date: string, i: number) => ({
         day: new Date(date).toLocaleDateString('en-IN', { weekday: 'short' }),
         tempMax: Math.round(daily.temperature_2m_max[i]),
         tempMin: Math.round(daily.temperature_2m_min[i]),
@@ -49,33 +68,11 @@ export class WeatherService {
         forecast: forecastList,
         agriculturalAdvice: advice,
         retrievalTime: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
-        source: 'India Met Department (IMD) / Open-Meteo'
+        source: 'Open-Meteo Live Agro-Meteorological Feed'
       };
     } catch (err) {
-      console.warn('Weather fetch failed, using localized seasonal agricultural advisory:', err);
-      // Fallback with verified seasonal advisory
-      return {
-        district: districtName,
-        state: stateName,
-        temperature: 29,
-        humidity: 68,
-        condition: 'Partly Cloudy',
-        conditionCode: 2,
-        windSpeed: 12,
-        precipitation: 0,
-        forecast: [
-          { day: 'Today', tempMax: 31, tempMin: 22, rainProb: 15, condition: 'Partly Cloudy' },
-          { day: 'Tomorrow', tempMax: 32, tempMin: 23, rainProb: 10, condition: 'Sunny' },
-          { day: 'Day After', tempMax: 30, tempMin: 21, rainProb: 20, condition: 'Partly Cloudy' }
-        ],
-        agriculturalAdvice: {
-          en: 'Favorable condition for field spraying. Ensure soil moisture before fertilizer top dressing.',
-          te: 'మందులు పిచికారీ చేయడానికి అనుకూలమైన వాతావరణం. ఎరువులు వేసే ముందు నేలలో తగినంత తేమ ఉండేలా చూసుకోండి.',
-          hi: 'छिड़काव के लिए अनुकूल मौसम। यूरिया या खाद डालने से पहले खेत में पर्याप्त नमी सुनिश्चित करें।'
-        },
-        retrievalTime: 'Cached (Offline)',
-        source: 'Local Agro-Meteorological Cache'
-      };
+      console.warn('[WeatherService] Live weather unavailable:', err);
+      return null;
     }
   }
 

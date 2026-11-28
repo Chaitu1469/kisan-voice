@@ -7,9 +7,9 @@ export const LANGUAGE_REGISTRY: Record<LanguageCode, LanguageInfo> = {
     nativeName: 'తెలుగు',
     speechCode: 'te-IN',
     onlineASR: true,
-    offlineASR: true,
+    offlineASR: false, // Browser Web Speech API requires network; offline local text commands & knowledge packs supported
     onlineTTS: true,
-    offlineTTS: true,
+    offlineTTS: false, // Dynamically true only when local te-IN OS voice is installed
     agriTerminology: true,
     testedStatus: 'fully_tested',
     sampleQuestions: [
@@ -36,9 +36,9 @@ export const LANGUAGE_REGISTRY: Record<LanguageCode, LanguageInfo> = {
     nativeName: 'हिन्दी',
     speechCode: 'hi-IN',
     onlineASR: true,
-    offlineASR: true,
+    offlineASR: false,
     onlineTTS: true,
-    offlineTTS: true,
+    offlineTTS: false,
     agriTerminology: true,
     testedStatus: 'fully_tested',
     sampleQuestions: [
@@ -65,9 +65,9 @@ export const LANGUAGE_REGISTRY: Record<LanguageCode, LanguageInfo> = {
     nativeName: 'English (India)',
     speechCode: 'en-IN',
     onlineASR: true,
-    offlineASR: true,
+    offlineASR: false,
     onlineTTS: true,
-    offlineTTS: true,
+    offlineTTS: true, // English OS voice is typically installed locally on Windows/macOS/Android
     agriTerminology: true,
     testedStatus: 'fully_tested',
     sampleQuestions: [

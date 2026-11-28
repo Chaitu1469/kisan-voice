@@ -106,9 +106,14 @@ export interface ConversationContext {
 
 export type MasterConversationState =
   | 'IDLE'
+  | 'AUDIO_INITIALIZATION'
   | 'LISTENING'
   | 'PROCESSING'
+  | 'UNDERSTANDING'
+  | 'EXECUTING'
   | 'SPEAKING'
+  | 'AUDIO_SETTLING'
+  | 'WAITING_FOR_CLARIFICATION'
   | 'WAITING_FOR_CONFIRMATION'
   | 'INTERRUPTED'
   | 'ERROR';
@@ -121,14 +126,19 @@ export type ConversationState =
   | 'speech_detected'
   | 'transcribing'
   | 'processing'
+  | 'understanding'
+  | 'executing'
   | 'retrieving'
   | 'speaking'
+  | 'audio_settling'
+  | 'waiting_for_clarification'
   | 'waiting_for_confirmation'
   | 'interrupted'
   | 'muted'
   | 'offline_listening'
   | 'offline_processing'
   | 'offline_speaking'
+  | 'synchronizing'
   | 'error'
   | 'ended';
 
@@ -142,6 +152,69 @@ export interface AudioState {
   stateLabel: ConversationState;
   errorMessage: string | null;
   audioLevel: number; // 0 to 100 for visualizer
+  voiceInputAvailable?: boolean;
+  voiceOutputAvailable?: boolean;
+  sttStatusMessage?: string | null;
+  ttsStatusMessage?: string | null;
+}
+
+export type SyncRecordStatus = 'local_only' | 'pending' | 'syncing' | 'synced' | 'failed' | 'conflict';
+
+export type GlobalSyncStatus =
+  | 'online'
+  | 'offline'
+  | 'saving_locally'
+  | 'saved_on_device'
+  | 'pending_sync'
+  | 'synchronizing'
+  | 'synchronized'
+  | 'sync_failed'
+  | 'conflict_requires_attention';
+
+export interface SyncableRecord {
+  idempotencyKey?: string;
+  syncStatus?: SyncRecordStatus;
+  version?: number;
+  updatedAt?: number;
+  lastSyncedAt?: number;
+  syncError?: string;
+  conflictData?: any;
+}
+
+export interface PendingSyncOperation {
+  id: string;
+  idempotencyKey: string;
+  entityType:
+    | 'farmer_profile'
+    | 'farm'
+    | 'field'
+    | 'crop_plan'
+    | 'purchase'
+    | 'activity'
+    | 'inventory'
+    | 'harvest'
+    | 'sale'
+    | 'crop_observation';
+  operation: 'upsert' | 'delete';
+  entityId: string;
+  payload: any;
+  status: SyncRecordStatus;
+  retryCount: number;
+  nextRetryAt: number;
+  createdAt: number;
+  updatedAt: number;
+  lastError?: string;
+  conflictReason?: string;
+}
+
+export interface SyncStateSummary {
+  globalStatus: GlobalSyncStatus;
+  pendingCount: number;
+  failedCount: number;
+  conflictCount: number;
+  lastSyncTimestamp: number | null;
+  isSyncing: boolean;
+  lastError: string | null;
 }
 
 export interface KnowledgePack {
@@ -218,18 +291,24 @@ export type ConversationIntent =
   | 'help'
   | 'gratitude'
   | 'agricultural'
+  | 'general_advice'
   | 'clarification'
   | 'farm_registration'
+  | 'field_registration'
   | 'crop_planning'
   | 'purchase_record'
   | 'activity_record'
   | 'inventory_query'
   | 'expense_query'
+  | 'profit_loss_query'
+  | 'weather_query'
   | 'harvest_record'
   | 'sale_record'
   | 'diary_query'
   | 'pending_work_query'
   | 'crop_progress_query'
+  | 'stock_adjustment'
+  | 'record_deletion'
   | 'transaction_confirm'
   | 'transaction_cancel'
   | 'plan_evaluation'
@@ -271,7 +350,18 @@ export type InputCategory =
   | 'harvesting'
   | 'other';
 
-export interface Farm {
+export interface FarmerProfile extends SyncableRecord {
+  id: string;
+  name?: string;
+  preferredLanguage: LanguageCode;
+  state: string;
+  district: string;
+  village?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface Farm extends SyncableRecord {
   id: string;
   name: string;
   totalArea: number;
@@ -288,7 +378,7 @@ export interface Farm {
   updatedAt: number;
 }
 
-export interface Field {
+export interface Field extends SyncableRecord {
   id: string;
   farmId: string;
   name: string;
@@ -296,6 +386,7 @@ export interface Field {
   areaUnit: LandUnit;
   currentCrop: string;
   cropVariety?: string;
+  irrigationSource?: IrrigationSource;
   season: 'Kharif' | 'Rabi' | 'Zaid' | 'Annual';
   sowingDate?: string;
   soilType?: string;
@@ -321,7 +412,7 @@ export interface CropPlanStage {
   status: 'completed' | 'in_progress' | 'pending' | 'overdue';
 }
 
-export interface CropPlan {
+export interface CropPlan extends SyncableRecord {
   id: string;
   farmId: string;
   fieldId?: string;
@@ -353,7 +444,7 @@ export interface CropPlan {
   createdAt: number;
 }
 
-export interface FarmPurchase {
+export interface FarmPurchase extends SyncableRecord {
   id: string;
   date: string;
   timestamp: number;
@@ -370,22 +461,22 @@ export interface FarmPurchase {
   notes?: string;
 }
 
-export interface FarmActivity {
+export interface FarmActivity extends SyncableRecord {
   id: string;
   date: string;
   timestamp: number;
   crop: string;
   fieldId?: string;
-  activityType: 
-    | 'sowing' 
-    | 'fertilizer_application' 
-    | 'irrigation' 
-    | 'spraying' 
-    | 'weeding' 
-    | 'labour' 
-    | 'harvesting' 
-    | 'land_prep' 
-    | 'observation' 
+  activityType:
+    | 'sowing'
+    | 'fertilizer_application'
+    | 'irrigation'
+    | 'spraying'
+    | 'weeding'
+    | 'labour'
+    | 'harvesting'
+    | 'land_prep'
+    | 'observation'
     | 'other';
   productName?: string;
   quantity?: number;
@@ -397,7 +488,19 @@ export interface FarmActivity {
   notes?: string;
 }
 
-export interface InventoryItem {
+export interface CropObservation extends SyncableRecord {
+  id: string;
+  date: string;
+  timestamp: number;
+  crop: string;
+  fieldId?: string;
+  symptom: string;
+  diagnosis?: string;
+  severity?: 'low' | 'medium' | 'high';
+  notes?: string;
+}
+
+export interface InventoryItem extends SyncableRecord {
   id: string;
   itemName: string;
   category: InputCategory;
@@ -407,30 +510,32 @@ export interface InventoryItem {
   purchasedQuantity: number;
   usedQuantity: number;
   returnedQuantity?: number;
+  transfersInQuantity?: number;
+  transfersOutQuantity?: number;
   transferredQuantity?: number;
   lossesQuantity?: number;
   recordedStock: number;
+  lowStockThreshold?: number;
   lastUpdated: number;
 }
 
-export interface InventoryTransaction {
+export interface InventoryTransaction extends SyncableRecord {
   id: string;
-  idempotencyKey?: string;
   date: string;
   timestamp: number;
   itemName: string;
   category: InputCategory;
-  transactionType: 'purchase' | 'usage' | 'return' | 'transfer_in' | 'transfer_out' | 'loss';
+  transactionType: 'purchase' | 'usage' | 'return' | 'transfer_in' | 'transfer_out' | 'loss' | 'adjustment';
   quantity: number;
   unit: string;
   cost?: number;
   refId?: string;
+  fieldId?: string;
   notes?: string;
 }
 
-export interface HarvestRecord {
+export interface HarvestRecord extends SyncableRecord {
   id: string;
-  idempotencyKey?: string;
   date: string;
   timestamp: number;
   crop: string;
@@ -440,9 +545,8 @@ export interface HarvestRecord {
   notes?: string;
 }
 
-export interface CropSaleRecord {
+export interface CropSaleRecord extends SyncableRecord {
   id: string;
-  idempotencyKey?: string;
   date: string;
   timestamp: number;
   crop: string;
@@ -459,6 +563,7 @@ export interface PendingTransaction {
   item?: string;
   category?: InputCategory;
   crop?: string;
+  fieldId?: string;
   quantity?: number;
   unit?: string;
   price?: number;
@@ -470,7 +575,7 @@ export interface PendingTransaction {
   timestamp: number;
 }
 
-export interface FarmExpense {
+export interface FarmExpense extends SyncableRecord {
   id: string;
   date: string;
   timestamp: number;
@@ -509,20 +614,37 @@ export interface FarmSummary {
   activeFieldsCount: number;
   cropsPlanted: string[];
   totalExpenditure: number;
+  totalRevenue: number;
+  profitLoss: number;
   expenseByCategory: Record<string, number>;
   inventoryStock: {
+    id?: string;
     itemName: string;
     category: string;
+    openingStock: number;
+    purchasedQuantity: number;
+    usedQuantity: number;
+    returnedQuantity: number;
+    transfersInQuantity: number;
+    transfersOutQuantity: number;
+    lossesQuantity: number;
     recordedStock: number;
     unit: string;
+    isLowStock?: boolean;
   }[];
+  lowStockItems: string[];
   recentActivities: FarmActivity[];
+  recentPurchases: FarmPurchase[];
+  harvests: HarvestRecord[];
+  sales: CropSaleRecord[];
   upcomingPlannedTasks: {
     crop: string;
     task: string;
     stage: string;
   }[];
   evaluations: PlanVsActualEvaluation[];
+  pendingSyncCount: number;
+  lastSyncTimestamp: number | null;
 }
 
 

@@ -1,21 +1,30 @@
 import {
   AgriculturalRecord,
   ConversationContext,
-  ConversationTurn,
   ConversationIntent,
-  LanguageCode,
-  Farm,
+  ConversationTurn,
+  CropObservation,
   CropPlan,
-  FarmPurchase,
+  CropSaleRecord,
+  Farm,
   FarmActivity,
-  InventoryItem,
+  FarmPurchase,
+  Field,
   HarvestRecord,
-  CropSaleRecord
+  InputCategory,
+  InventoryItem,
+  InventoryTransaction,
+  IrrigationSource,
+  LanguageCode
 } from '../../types';
 import { AGRICULTURAL_KNOWLEDGE, searchKnowledgeBase } from '../../data/agriculturalKnowledge';
 import { cropPlanningService } from '../farm/cropPlanningService';
 import { farmEvaluationService } from '../farm/farmEvaluationService';
+import { inventoryService } from '../farm/inventoryService';
 import { indexedDbService } from '../storage/indexedDbService';
+import { generateUUID } from '../storage/offlineDatabase';
+import { weatherService } from '../weather/weatherService';
+import { ConversationContextManager } from './conversationContextManager';
 
 export interface ProcessedResponse {
   responseText: string;
@@ -23,83 +32,70 @@ export interface ProcessedResponse {
   suggestedFollowUp?: string;
   isDiagnosticComplete: boolean;
   intent?: ConversationIntent;
+  expectsConfirmation?: boolean;
+  expectsClarification?: boolean;
 }
 
 export class ConversationEngine {
+  private ctxManager: ConversationContextManager;
   private context: ConversationContext;
   private currentLanguage: LanguageCode;
-  private conversationHistory: ConversationTurn[] = [];
 
-  // Persistent Farm Management In-Memory State (Mirrored to IndexedDB)
-  private activeFarm: Farm | null = null;
-  private activePlan: CropPlan | null = null;
+  // Persistent Farm Management State (Mirrored cleanly with IndexedDB)
   private purchases: FarmPurchase[] = [];
   private activities: FarmActivity[] = [];
   private harvests: HarvestRecord[] = [];
   private sales: CropSaleRecord[] = [];
   private inventory: Map<string, InventoryItem> = new Map();
 
-  // Multi-Turn Dialog Slots & Confirmation Buffer
-  private pendingFarmSlot: 'district' | 'crop' | 'variety' | null = null;
-  private pendingPurchaseSlot: { item?: string; quantity?: number; unit?: string; price?: number } | null = null;
+  // Track whether farmer explicitly stated district in this profile/session
+  private districtExplicitlyConfirmed: boolean = false;
+
+  // Multi-Turn Confirmation Buffer
   private pendingConfirmation: {
-    type: 'purchase' | 'activity' | 'harvest' | 'sale' | 'cancel_last';
+    type: 'purchase' | 'activity' | 'harvest' | 'sale' | 'cancel_last' | 'delete_record';
     data: any;
     description: { en: string; te: string; hi: string };
   } | null = null;
-  private lastRecordedAction: { type: 'purchase' | 'activity'; id: string; originalQuantity: number } | null = null;
+
+  private pendingPurchaseSlot: { item?: string; quantity?: number; unit?: string; price?: number } | null = null;
   private lastProcessedSpeech: { text: string; timestamp: number } | null = null;
 
   constructor(language: LanguageCode = 'te', state = 'Andhra Pradesh', district = 'Guntur') {
     this.currentLanguage = language;
-    this.context = this.getInitialContext(state, district);
+    this.ctxManager = new ConversationContextManager(language, state, district);
+    this.context = this.ctxManager.context;
     this.loadSavedFarmData();
   }
 
-  private getInitialContext(state: string, district: string): ConversationContext {
-    return {
-      activeCrop: null,
-      cropVariety: null,
-      detectedProblem: null,
-      symptomsConfirmed: [],
-      symptomsDenied: [],
-      state,
-      district,
-      season: 'Kharif',
-      questionsAsked: [],
-      pendingClarification: null,
-      possibleRecordIds: [],
-      turnCount: 0
-    };
-  }
-
-  /**
-   * Load Persistent Farm Data from IndexedDB on startup
-   */
   public async loadSavedFarmData(): Promise<void> {
     try {
       const farms = await indexedDbService.getFarms();
       if (farms.length > 0) {
-        this.activeFarm = farms[0];
-        this.context.state = this.activeFarm.state;
-        this.context.district = this.activeFarm.district;
+        this.ctxManager.activeFarm = farms[0];
+        this.context.state = farms[0].state;
+        this.context.district = farms[0].district;
+        this.districtExplicitlyConfirmed = true;
       }
+
+      const fields = await indexedDbService.getFields();
+      this.ctxManager.fields = fields;
+      if (fields.length > 0 && !this.ctxManager.activeField) {
+        this.ctxManager.activeField = fields[0];
+        this.context.activeCrop = fields[0].currentCrop;
+      }
+
       const plans = await indexedDbService.getCropPlans();
       if (plans.length > 0) {
-        this.activePlan = plans[plans.length - 1];
-        this.context.activeCrop = this.activePlan.crop;
+        this.ctxManager.activePlan = plans[plans.length - 1];
+        this.context.activeCrop = this.ctxManager.activePlan.crop;
+        this.context.cropVariety = this.ctxManager.activePlan.variety;
       }
-      const purchases = await indexedDbService.getPurchases();
-      this.purchases = purchases;
 
-      const activities = await indexedDbService.getActivities();
-      this.activities = activities;
-
-      const harvests = await indexedDbService.getHarvests();
-      this.harvests = harvests;
-
-      const sales = await indexedDbService.getSales();
-      this.sales = sales;
+      this.purchases = await indexedDbService.getPurchases();
+      this.activities = await indexedDbService.getActivities(200);
+      this.harvests = await indexedDbService.getHarvests();
+      this.sales = await indexedDbService.getSales();
 
       const items = await indexedDbService.getInventory();
       this.inventory.clear();
@@ -110,28 +106,28 @@ export class ConversationEngine {
   }
 
   public resetContext(state?: string, district?: string): void {
-    this.context = this.getInitialContext(
-      state || this.context.state,
-      district || this.context.district
-    );
-    this.conversationHistory = [];
-    this.pendingFarmSlot = null;
-    this.pendingPurchaseSlot = null;
+    this.ctxManager.resetSessionOnly();
+    this.context = this.ctxManager.context;
+    if (state) this.context.state = state;
+    if (district) this.context.district = district;
     this.pendingConfirmation = null;
+    this.pendingPurchaseSlot = null;
     this.lastProcessedSpeech = null;
   }
 
   public setLanguage(language: LanguageCode): void {
     this.currentLanguage = language;
+    this.ctxManager.currentLanguage = language;
   }
 
   public setLocation(state: string, district: string): void {
     this.context.state = state;
     this.context.district = district;
-    if (this.activeFarm) {
-      this.activeFarm.state = state;
-      this.activeFarm.district = district;
-      indexedDbService.saveFarm(this.activeFarm).catch(() => {});
+    this.districtExplicitlyConfirmed = true;
+    if (this.ctxManager.activeFarm) {
+      this.ctxManager.activeFarm.state = state;
+      this.ctxManager.activeFarm.district = district;
+      indexedDbService.saveFarm(this.ctxManager.activeFarm).catch(() => {});
     }
   }
 
@@ -140,23 +136,27 @@ export class ConversationEngine {
   }
 
   public getHistory(): ConversationTurn[] {
-    return [...this.conversationHistory];
+    return [...this.ctxManager.history];
   }
 
   public addTurn(turn: ConversationTurn): void {
-    this.conversationHistory.push(turn);
+    this.ctxManager.history.push(turn);
   }
 
   public getActiveFarm(): Farm | null {
-    return this.activeFarm;
+    return this.ctxManager.activeFarm;
+  }
+
+  public getFields(): Field[] {
+    return [...this.ctxManager.fields];
   }
 
   public getActivePlan(): CropPlan | null {
-    return this.activePlan;
+    return this.ctxManager.activePlan;
   }
 
   public getActiveCropPlan(): CropPlan | null {
-    return this.activePlan;
+    return this.ctxManager.activePlan;
   }
 
   public getPurchases(): FarmPurchase[] {
@@ -165,6 +165,14 @@ export class ConversationEngine {
 
   public getActivities(): FarmActivity[] {
     return [...this.activities];
+  }
+
+  public getHarvests(): HarvestRecord[] {
+    return [...this.harvests];
+  }
+
+  public getSales(): CropSaleRecord[] {
+    return [...this.sales];
   }
 
   public getInventory(): InventoryItem[] {
@@ -176,46 +184,116 @@ export class ConversationEngine {
     for (const item of this.inventory.values()) {
       if (
         item.category.toLowerCase().includes(query) ||
-        item.itemName.toLowerCase().includes(query)
+        item.itemName.toLowerCase().includes(query) ||
+        query.includes(item.itemName.toLowerCase())
       ) {
-        return { recordedStock: item.recordedStock, unit: item.unit };
+        return { recordedStock: inventoryService.calculateClosingStock(item), unit: item.unit };
       }
     }
     return { recordedStock: 0, unit: 'kg' };
   }
 
   public getTotalExpenses(): number {
-    return this.purchases.reduce((acc, p) => acc + (p.totalCost || 0), 0) +
-      this.activities.reduce((acc, a) => acc + (a.cost || 0), 0);
+    const purchaseTotal = this.purchases.reduce((acc, p) => acc + (p.totalCost || 0), 0);
+    const activityTotal = this.activities.reduce((acc, a) => acc + (a.cost || 0), 0);
+    return purchaseTotal + activityTotal;
+  }
+
+  public getTotalRevenue(): number {
+    return this.sales.reduce((acc, s) => acc + (s.totalRevenue || 0), 0);
+  }
+
+  public getProfitLoss(): number {
+    return this.getTotalRevenue() - this.getTotalExpenses();
   }
 
   public hasPendingConfirmation(): boolean {
     return this.pendingConfirmation !== null;
   }
 
-  public getHarvests(): HarvestRecord[] {
-    return [...this.harvests];
-  }
-
-  public getSales(): CropSaleRecord[] {
-    return [...this.sales];
+  public hasPendingQuestion(): boolean {
+    return this.ctxManager.pendingQuestion !== null || this.pendingPurchaseSlot !== null || this.context.pendingClarification !== null;
   }
 
   /**
-   * Main Process Method:
-   * Handles both Conversational Voicebot & Farm Management interactions.
-   * Everything that is displayed is also spoken aloud.
+   * Async Turn Processor for live UI:
+   * Supports asynchronous live Weather & online intelligence while preserving
+   * exact synchronous compatibility for unit tests via `processFarmerTurn`.
+   */
+  public async processFarmerTurnAsync(farmerSpeech: string, isOffline = false): Promise<ProcessedResponse> {
+    const textLower = farmerSpeech.trim().toLowerCase();
+
+    // Check weather query first so we can fetch live weather cleanly
+    if (this.isWeatherIntent(textLower, farmerSpeech)) {
+      const now = Date.now();
+      this.lastProcessedSpeech = { text: textLower, timestamp: now };
+
+      const farmerTurn: ConversationTurn = {
+        id: 'turn-farmer-' + now,
+        speaker: 'farmer',
+        text: farmerSpeech,
+        language: this.currentLanguage,
+        timestamp: now,
+        isOffline
+      };
+      this.addTurn(farmerTurn);
+      indexedDbService.saveTurn(farmerTurn).catch(() => {});
+
+      const stateName = this.ctxManager.activeFarm?.state || this.context.state || 'Andhra Pradesh';
+      const districtName = this.ctxManager.activeFarm?.district || this.context.district || 'Guntur';
+
+      if (isOffline) {
+        const msg = this.getLocalizedText({
+          en: `Live weather cannot currently be retrieved for ${districtName} because the device is offline. Please try again when internet returns.`,
+          te: `ప్రస్తుతం ఇంటర్నెట్ లేకపోవడం వల్ల ${districtName} లైవ్ వాతావరణ సమాచారం అందుబాటులో లేదు.`,
+          hi: `इंटरनेट न होने के कारण ${districtName} का लाइव मौसम अभी प्राप्त नहीं किया जा सकता।`
+        });
+        this.addAssistantTurn(msg);
+        return { responseText: msg, isDiagnosticComplete: true, intent: 'weather_query' };
+      }
+
+      const weather = await weatherService.getDistrictWeather(stateName, districtName);
+      if (!weather) {
+        const msg = this.getLocalizedText({
+          en: `Live weather cannot currently be retrieved for ${districtName}. Please check your network connection.`,
+          te: `${districtName} కోసం లైవ్ వాతావరణ సమాచారాన్ని ప్రస్తుతం పొందలేకపోయాము.`,
+          hi: `${districtName} का लाइव मौसम अभी प्राप्त नहीं किया जा सका।`
+        });
+        this.addAssistantTurn(msg);
+        return { responseText: msg, isDiagnosticComplete: true, intent: 'weather_query' };
+      }
+
+      const advice = this.getLocalizedText(weather.agriculturalAdvice);
+      const msg = this.getLocalizedText({
+        en: `Live weather in ${weather.district}: ${weather.temperature}°C, ${weather.condition}, ${weather.humidity}% humidity, wind ${weather.windSpeed} km/h. ${advice} Source: ${weather.source}.`,
+        te: `${weather.district} లైవ్ వాతావరణం: ${weather.temperature}°C, ${weather.condition}, తేమ ${weather.humidity}%. ${advice}`,
+        hi: `${weather.district} का लाइव मौसम: ${weather.temperature}°C, ${weather.condition}, नमी ${weather.humidity}%। ${advice}`
+      });
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: true, intent: 'weather_query' };
+    }
+
+    return this.processFarmerTurn(farmerSpeech, isOffline);
+  }
+
+  /**
+   * Synchronous Turn Processor:
+   * Preserves full context, supports topic switching, multi-turn slot filling,
+   * confirmation gating, coreference resolution, and atomic farm operations.
    */
   public processFarmerTurn(farmerSpeech: string, isOffline = false): ProcessedResponse {
     this.context.turnCount++;
     const textTrimmed = farmerSpeech.trim();
     const textLower = textTrimmed.toLowerCase();
 
-    // 0. Idempotency & Deduplication Guard: Ignore identical transcripts within 2.5 seconds
+    // 0. Deduplication Guard (< 2.5 seconds)
     const now = Date.now();
-    if (this.lastProcessedSpeech && (now - this.lastProcessedSpeech.timestamp) < 2500 && this.lastProcessedSpeech.text === textLower) {
-      console.log('[ConversationEngine] Ignored duplicate speech turn within 2.5s:', textLower);
-      const lastAssistant = [...this.conversationHistory].reverse().find((t) => t.speaker === 'assistant');
+    if (
+      this.lastProcessedSpeech &&
+      now - this.lastProcessedSpeech.timestamp < 2500 &&
+      this.lastProcessedSpeech.text === textLower
+    ) {
+      const lastAssistant = [...this.ctxManager.history].reverse().find((t) => t.speaker === 'assistant');
       return {
         responseText: lastAssistant ? lastAssistant.text : 'I am listening.',
         isDiagnosticComplete: false,
@@ -224,105 +302,98 @@ export class ConversationEngine {
     }
     this.lastProcessedSpeech = { text: textLower, timestamp: now };
 
-    // Record farmer turn
     const farmerTurn: ConversationTurn = {
-      id: 'turn-' + Date.now(),
+      id: 'turn-farmer-' + now + '-' + Math.random().toString(36).slice(2, 5),
       speaker: 'farmer',
       text: farmerSpeech,
       language: this.currentLanguage,
-      timestamp: Date.now(),
+      timestamp: now,
       isOffline
     };
     this.addTurn(farmerTurn);
     indexedDbService.saveTurn(farmerTurn).catch(() => {});
 
-    // 1. Pending Confirmation Handler (Affirmative: "Yes"/"Confirm" vs Negative: "No"/"Cancel")
+    // 1. Pending Transaction Confirmation ("Yes" / "No")
     if (this.pendingConfirmation) {
-      const confirmResponse = this.handlePendingConfirmation(textLower, textTrimmed);
-      if (confirmResponse) return confirmResponse;
+      // Allow explicit topic switch even during confirmation ("Actually, tell me the weather")
+      if (!this.isExplicitTopicSwitch(textLower, textTrimmed)) {
+        const confirmRes = this.handlePendingConfirmation(textLower, textTrimmed);
+        if (confirmRes) return this.finalizeIntent(confirmRes);
+      }
     }
 
-    // 2. Spoken Corrections Handler ("No, I said 3 kg, not 5", "Cancel that entry")
-    const correctionResponse = this.checkSpokenCorrection(textLower, textTrimmed);
-    if (correctionResponse) return correctionResponse;
+    // 2. Spoken Corrections / Deletions ("Cancel that entry", "I said 3 kg, not 5", "only 2 kg remaining")
+    const correctionRes = this.checkSpokenCorrection(textLower, textTrimmed);
+    if (correctionRes) return this.finalizeIntent(correctionRes);
 
-    // 3. Active Clarification / Multi-turn Response Handler
+    // 3. Weather Query (Sync notice when called synchronously without async weather hook)
+    if (this.isWeatherIntent(textLower, textTrimmed)) {
+      const districtName = this.ctxManager.activeFarm?.district || this.context.district || 'Guntur';
+      const msg = this.getLocalizedText({
+        en: isOffline
+          ? `Live weather cannot currently be retrieved for ${districtName} because you are offline.`
+          : `Live weather cannot currently be retrieved in offline check mode. Please use the live voice screen when connected.`,
+        te: `ప్రస్తుతం ${districtName} లైవ్ వాతావరణ సమాచారాన్ని పొందలేకపోయాము.`,
+        hi: `अभी ${districtName} का लाइव मौसम प्राप्त नहीं किया जा सका।`
+      });
+      this.addAssistantTurn(msg);
+      return this.finalizeIntent({ responseText: msg, isDiagnosticComplete: true, intent: 'weather_query' });
+    }
+
+    // 4. High-Priority Explicit Commands & Queries (Support seamless topic switching!)
+    const explicitCommandResponse = this.checkExplicitFarmCommands(textLower, textTrimmed);
+    if (explicitCommandResponse) return this.finalizeIntent(explicitCommandResponse);
+
+    // Explicit Crop Planning Questions & Statements (e.g. "How much seed do I need?", "I want to cultivate chilli")
+    const planRes = this.checkCropPlanningIntent(textLower, textTrimmed);
+    if (planRes) return this.finalizeIntent(planRes);
+
+    // 5. Diagnostic Clarification Follow-up
     if (this.context.pendingClarification) {
-      return this.handleClarificationResponse(textLower, isOffline);
+      return this.finalizeIntent(this.handleClarificationResponse(textLower, isOffline));
     }
 
-    // 4. Operational & Financial Inquiries (High priority, not blocked by pending slots)
-    // A. Plan vs Actual Evaluation ("Am I following my crop plan?", "Crop progress")
-    const evaluationResponse = this.checkPlanEvaluationIntent(textLower, textTrimmed);
-    if (evaluationResponse) return evaluationResponse;
-
-    // B. Next Steps ("What should I do next?", "What work should I do tomorrow?")
-    const nextStepsResponse = this.checkNextStepsIntent(textLower, textTrimmed);
-    if (nextStepsResponse) return nextStepsResponse;
-
-    // C. Pending Work Tasks ("What work is pending?", "Pending tasks")
-    const pendingWorkResponse = this.checkPendingWorkIntent(textLower, textTrimmed);
-    if (pendingWorkResponse) return pendingWorkResponse;
-
-    // D. Farm Diary Queries ("What did I do yesterday?", "When did I last irrigate?", "Fertilizer this week")
-    const diaryQueryResponse = this.checkDiaryQueryIntent(textLower, textTrimmed);
-    if (diaryQueryResponse) return diaryQueryResponse;
-
-    // E. Harvest Recording ("Harvested 10 bags of chilli today", "10 క్వింటాళ్ల మిరప కోత")
-    const harvestResponse = this.checkHarvestIntent(textLower, textTrimmed);
-    if (harvestResponse) return harvestResponse;
-
-    // F. Crop Sales & Revenue ("Sold 5 quintals of chilli for 90000")
-    const saleResponse = this.checkSaleIntent(textLower, textTrimmed);
-    if (saleResponse) return saleResponse;
-
-    // G. Purchase Logging ("I purchased seeds today", "Bought 5 kg for 2500")
-    const purchaseIntentResponse = this.checkPurchaseIntent(textLower, textTrimmed);
-    if (purchaseIntentResponse) return purchaseIntentResponse;
-
-    // H. Daily Farm Diary & Activity Usage ("Today I applied 3 kg fertilizer", "Irrigated", "Spent 1200 on labour", "Sprayed pesticide")
-    const activityResponse = this.checkActivityIntent(textLower, textTrimmed);
-    if (activityResponse) return activityResponse;
-
-    // I. Inventory & Stock Queries ("How much fertilizer is remaining?", "How many seeds left?")
-    const inventoryQueryResponse = this.checkInventoryQueryIntent(textLower, textTrimmed);
-    if (inventoryQueryResponse) return inventoryQueryResponse;
-
-    // J. Expenses & Financial Queries ("How much money have I spent?", "Total expense")
-    const expenseQueryResponse = this.checkExpenseQueryIntent(textLower, textTrimmed);
-    if (expenseQueryResponse) return expenseQueryResponse;
-
-    // K. Farm Summary / Dashboard Report ("Show farm summary", "Farm report")
-    const summaryResponse = this.checkFarmSummaryIntent(textLower, textTrimmed);
-    if (summaryResponse) return summaryResponse;
-
-    // 4. Pending Farm Slots (District, Crop)
-    if (this.pendingFarmSlot) {
-      const slotResponse = this.handlePendingFarmSlot(textLower, textTrimmed);
-      if (slotResponse) return slotResponse;
+    // 6. Active Pending Slot Question (Onboarding, Crop Area, District, Irrigation, Variety, Purchase, Usage)
+    if (this.ctxManager.pendingQuestion) {
+      const slotRes = this.handlePendingQuestion(textLower, textTrimmed);
+      if (slotRes) return this.finalizeIntent(slotRes);
     }
 
-    // 5. Pending Purchase Details (Quantity, Price)
     if (this.pendingPurchaseSlot) {
-      const purchaseResponse = this.handlePendingPurchaseDetails(textLower, textTrimmed);
-      if (purchaseResponse) return purchaseResponse;
+      const purSlotRes = this.handlePendingPurchaseDetails(textLower, textTrimmed);
+      if (purSlotRes) return this.finalizeIntent(purSlotRes);
     }
 
-    // 6. Natural Conversation: Greetings, Presence, Identity, Wellbeing, Gratitude
-    const conversationalResponse = this.checkConversationalIntent(textLower, textTrimmed);
-    if (conversationalResponse) {
-      return conversationalResponse;
+    // 7. Multi-Field & Farm Registration ("I have two acres of land", "I have three fields...")
+    const multiFieldRes = this.checkMultiFieldRegistration(textLower, textTrimmed);
+    if (multiFieldRes) return this.finalizeIntent(multiFieldRes);
+
+    const registrationRes = this.checkFarmRegistrationIntent(textLower, textTrimmed);
+    if (registrationRes) return this.finalizeIntent(registrationRes);
+
+    // 9. Natural Greetings & Small Talk
+    const convRes = this.checkConversationalIntent(textLower, textTrimmed);
+    if (convRes) return this.finalizeIntent(convRes);
+
+    // 10. Irrigation Advisory Question ("What irrigation should I use?")
+    if (
+      (textLower.includes('irrigation') || textLower.includes('irrigate') || rawTextIncludesAny(textTrimmed, ['నీరు', 'सिंचाई'])) &&
+      (textLower.includes('should') || textLower.includes('which') || textLower.includes('what') || textTrimmed.includes('?') || rawTextIncludesAny(textTrimmed, ['ఏ', 'कैसे', 'कौन']))
+    ) {
+      const crop = this.ctxManager.resolveCropReference(textLower) || 'Chilli';
+      const irriSource = this.ctxManager.activeFarm?.irrigationSource;
+      const msg = this.getLocalizedText({
+        en: irriSource === 'drip'
+          ? `Since your ${crop.toLowerCase()} farm uses drip irrigation, run short frequent cycles every 2–3 days during vegetative stage and avoid waterlogging.`
+          : `For ${crop.toLowerCase()} crops, drip irrigation is recommended by ICAR to save up to 40% water and maintain even root-zone moisture without fungal rot.`,
+        te: `మీ ${crop} పంటకు బిందు సేద్యం (డ్రిప్) అత్యుత్తమ పద్ధతి. ఇది నీటిని ఆదా చేయడంతో పాటు వేరుకుళ్ళు రాకుండా సమాన తేమను అందిస్తుంది.`,
+        hi: `आपकी ${crop} फसल के लिए ड्रिप (टपक) सिंचाई सबसे उत्तम है। इससे पानी की बचत होती है और जड़ सड़न से बचाव होता है।`
+      });
+      this.addAssistantTurn(msg);
+      return this.finalizeIntent({ responseText: msg, isDiagnosticComplete: true, intent: 'agricultural' });
     }
 
-    // 7. Crop Planning ("I want to cultivate chilli", "How much seed do I need?", "Prepare plan")
-    const planResponse = this.checkCropPlanningIntent(textLower, textTrimmed);
-    if (planResponse) return planResponse;
-
-    // 8. Farm Registration ("I have two acres of land", "Guntur")
-    const registrationResponse = this.checkFarmRegistrationIntent(textLower, textTrimmed);
-    if (registrationResponse) return registrationResponse;
-
-    // 7. Agricultural Diagnosis Knowledge Retrieval (Cotton yellowing, Paddy blast, Wheat yellow rust, etc.)
+    // 11. Agricultural Knowledge Base Retrieval
     if (!this.context.activeCrop) {
       this.detectCrop(textLower);
     }
@@ -333,30 +404,213 @@ export class ConversationEngine {
     });
 
     if (matches.length > 0) {
-      return this.handleAgriculturalDiagnosisMatches(matches, textLower);
+      return this.finalizeIntent(this.handleAgriculturalDiagnosisMatches(matches, textLower));
     }
 
-    // 8. Open-ended Agricultural Guidance Fallback
+    // 12. Conversational Fallback
     const fallbackResponse = this.getLocalizedText({
-      en: 'I am your farm voice manager. You can tell me about your land, plan your crops, record purchases, log daily fertilizer usage, check remaining stock, or ask agricultural questions!',
-      te: 'నేను మీ వ్యవసాయ వాయిస్ సహాయకుడిని. మీ పొలం విస్తీర్ణం చెప్పవచ్చు, సాగు ప్రణాళిక సిద్ధం చేసుకోవచ్చు, విత్తనాలు/ఎరువుల కొనుగోలు నమోదు చేయవచ్చు, మిగిలిన నిల్వలను అడగవచ్చు లేదా పంట సమస్యలపై మాట్లాడవచ్చు!',
-      hi: 'मैं आपका कृषि वॉइस मैनेजर हूँ। आप अपनी जमीन का विवरण दे सकते हैं, फसल योजना बना सकते हैं, खाद-बीज की खरीद व उपयोग दर्ज कर सकते हैं, शेष स्टॉक जान सकते हैं या फसल संबंधी सवाल पूछ सकते हैं।'
+      en: 'I am listening. You can tell me about your farm acres, crops, purchases, fertilizer usage, harvest, sales, weather, or ask any crop disease question.',
+      te: 'నేను వింటున్నాను. మీ పొలం, పంట ప్రణాళిక, కొనుగోళ్లు, ఎరువుల వాడకం, దిగుబడి, అమ్మకాలు లేదా పంట సమస్యల గురించి అడగవచ్చు.',
+      hi: 'मैं सुन रहा हूँ। आप अपनी जमीन, फसल योजना, खरीद, खाद उपयोग, तुड़ाई, बिक्री, मौसम या फसल रोगों के बारे में बात कर सकते हैं।'
     });
 
     this.addAssistantTurn(fallbackResponse);
-    return {
+    return this.finalizeIntent({
       responseText: fallbackResponse,
       isDiagnosticComplete: false,
       intent: 'unclear'
+    });
+  }
+
+  private finalizeIntent(res: ProcessedResponse): ProcessedResponse {
+    if (res.intent) {
+      this.ctxManager.currentIntent = res.intent;
+    }
+    return {
+      ...res,
+      expectsConfirmation: this.pendingConfirmation !== null,
+      expectsClarification: this.hasPendingQuestion()
     };
   }
 
+  private isExplicitTopicSwitch(textLower: string, rawText: string): boolean {
+    return (
+      this.isWeatherIntent(textLower, rawText) ||
+      textLower.includes('actually') ||
+      textLower.includes('instead') ||
+      textLower.includes('switch to') ||
+      textLower.includes('how much money') ||
+      textLower.includes('total expense')
+    );
+  }
+
+  private isWeatherIntent(textLower: string, rawText: string): boolean {
+    return (
+      textLower.includes('weather') ||
+      textLower.includes('rain forecast') ||
+      textLower.includes('temperature') ||
+      rawText.includes('వాతావరణం') ||
+      rawText.includes('వర్షం') ||
+      rawText.includes('मौसम') ||
+      rawText.includes('बारिश')
+    );
+  }
+
+  private checkExplicitFarmCommands(textLower: string, rawText: string): ProcessedResponse | null {
+    // Profit & Loss Query
+    const pnlRes = this.checkProfitLossIntent(textLower, rawText);
+    if (pnlRes) return pnlRes;
+
+    // Plan vs Actual Evaluation
+    const evalRes = this.checkPlanEvaluationIntent(textLower, rawText);
+    if (evalRes) return evalRes;
+
+    // Next Steps Advisory
+    const nextRes = this.checkNextStepsIntent(textLower, rawText);
+    if (nextRes) return nextRes;
+
+    // Pending Work Tasks
+    const pendingWorkRes = this.checkPendingWorkIntent(textLower, rawText);
+    if (pendingWorkRes) return pendingWorkRes;
+
+    // Diary & History Queries ("What did I do yesterday?", "When did I last irrigate?")
+    const diaryRes = this.checkDiaryQueryIntent(textLower, rawText);
+    if (diaryRes) return diaryRes;
+
+    // Harvest Recording
+    const harvestRes = this.checkHarvestIntent(textLower, rawText);
+    if (harvestRes) return harvestRes;
+
+    // Crop Sales & Revenue
+    const saleRes = this.checkSaleIntent(textLower, rawText);
+    if (saleRes) return saleRes;
+
+    // Purchase Logging
+    const purchaseRes = this.checkPurchaseIntent(textLower, rawText);
+    if (purchaseRes) return purchaseRes;
+
+    // Daily Activity & Input Usage
+    const activityRes = this.checkActivityIntent(textLower, rawText);
+    if (activityRes) return activityRes;
+
+    // Inventory & Stock Queries ("How much urea is remaining?", "Which items are running low?")
+    const invRes = this.checkInventoryQueryIntent(textLower, rawText);
+    if (invRes) return invRes;
+
+    // Expense Queries
+    const expRes = this.checkExpenseQueryIntent(textLower, rawText);
+    if (expRes) return expRes;
+
+    // Farm Summary Report
+    const sumRes = this.checkFarmSummaryIntent(textLower, rawText);
+    if (sumRes) return sumRes;
+
+    return null;
+  }
+
   // ==========================================
-  // FARM REGISTRATION INTENT
+  // MULTI-FIELD & FARM REGISTRATION
   // ==========================================
 
+  private checkMultiFieldRegistration(textLower: string, rawText: string): ProcessedResponse | null {
+    // Pattern: "One acre is for chilli and two acres are for cotton" or "I have three fields..."
+    const multiCropMatches = Array.from(
+      textLower.matchAll(/(\d+|one|two|three|four|five)\s*(acre|acres)\s*(?:is|are)?\s*(?:for|under|with|in)?\s*(chilli|chili|cotton|paddy|rice|maize|corn|tomato|wheat)/gi)
+    );
+
+    const mentionsFieldsCount = textLower.match(/(\d+|two|three|four|five)\s+fields?/i);
+
+    if (multiCropMatches.length >= 2) {
+      const farmId = this.ctxManager.activeFarm?.id || `farm-${Date.now()}`;
+      let totalArea = 0;
+      const createdFields: Field[] = [];
+
+      multiCropMatches.forEach((m, index) => {
+        const area = parseNumberWord(m[1]);
+        const crop = capitalizeCrop(m[3]);
+        totalArea += area;
+
+        const field: Field = {
+          id: `field-${Date.now()}-${index + 1}`,
+          farmId,
+          name: `${crop} Field`,
+          area,
+          areaUnit: 'acres',
+          currentCrop: crop,
+          season: 'Kharif',
+          createdAt: Date.now()
+        };
+        createdFields.push(field);
+        this.ctxManager.fields.push(field);
+        indexedDbService.saveField(field).catch(() => {});
+
+        const plan = cropPlanningService.generatePlan(farmId, crop, area, undefined, 'acres', field.id);
+        this.ctxManager.activePlan = plan;
+        indexedDbService.saveCropPlan(plan).catch(() => {});
+      });
+
+      if (!this.ctxManager.activeFarm) {
+        this.ctxManager.activeFarm = {
+          id: farmId,
+          name: 'My Farm',
+          totalArea,
+          areaUnit: 'acres',
+          state: this.context.state || 'Andhra Pradesh',
+          district: this.context.district || 'Guntur',
+          irrigationSource: 'borewell',
+          createdAt: Date.now(),
+          updatedAt: Date.now()
+        };
+      } else {
+        this.ctxManager.activeFarm.totalArea = totalArea;
+      }
+      indexedDbService.saveFarm(this.ctxManager.activeFarm).catch(() => {});
+
+      this.ctxManager.activeField = createdFields[0];
+      this.context.activeCrop = createdFields[0].currentCrop;
+
+      const summaryParts = createdFields.map((f) => `${f.area} acre(s) for ${f.currentCrop}`).join(' and ');
+      const responseText = this.getLocalizedText({
+        en: `I have registered your ${totalArea}-acre farm with ${createdFields.length} fields: ${summaryParts}. Verified crop plans have been prepared for each field.`,
+        te: `మీ ${totalArea} ఎకరాల పొలాన్ని ${createdFields.length} భాగాలుగా నమోదు చేశాను: ${summaryParts}. ప్రతి పంటకు సాగు ప్రణాళిక సిద్ధం చేశాను.`,
+        hi: `मैंने आपके ${totalArea} एकड़ खेत को ${createdFields.length} भागों में दर्ज कर लिया है: ${summaryParts}। सभी फसलों की योजना तैयार कर ली गई है।`
+      });
+
+      this.addAssistantTurn(responseText);
+      return { responseText, isDiagnosticComplete: true, intent: 'field_registration' };
+    }
+
+    if (mentionsFieldsCount && !textLower.includes('other field')) {
+      const count = parseNumberWord(mentionsFieldsCount[1]);
+      const farmId = this.ctxManager.activeFarm?.id || `farm-${Date.now()}`;
+      if (!this.ctxManager.activeFarm) {
+        this.ctxManager.activeFarm = {
+          id: farmId,
+          name: 'My Farm',
+          totalArea: count,
+          areaUnit: 'acres',
+          state: this.context.state,
+          district: this.context.district,
+          irrigationSource: 'borewell',
+          createdAt: Date.now(),
+          updatedAt: Date.now()
+        };
+        indexedDbService.saveFarm(this.ctxManager.activeFarm).catch(() => {});
+      }
+      this.ctxManager.pendingQuestion = { type: 'crop', data: { fieldCount: count } };
+      const responseText = this.getLocalizedText({
+        en: `Got it, you have ${count} fields. Which crops and acreage do you want to assign to them?`,
+        te: `సరే, మీకు ${count} పొలాలు ఉన్నాయి. వాటిలో ఏ పంటలు మరియు ఎన్ని ఎకరాలు సాగు చేయాలనుకుంటున్నారో చెప్పండి?`,
+        hi: `ठीक है, आपके पास ${count} खेत हैं। उनमें कौन सी फसलें और कितने एकड़ बोने की योजना है?`
+      });
+      this.addAssistantTurn(responseText);
+      return { responseText, isDiagnosticComplete: false, intent: 'field_registration' };
+    }
+
+    return null;
+  }
+
   private checkFarmRegistrationIntent(textLower: string, rawText: string): ProcessedResponse | null {
-    // Exclude questions like "How much seed do I need for my two acres?"
     const isQuestion =
       textLower.includes('how much') ||
       textLower.includes('what') ||
@@ -375,14 +629,14 @@ export class ConversationEngine {
 
     if (isQuestion) return null;
 
-    // Must have positive declaration
     const hasDeclaration =
       textLower.includes('i have') ||
       textLower.includes('my farm') ||
       textLower.includes('my land') ||
       textLower.includes('we have') ||
       textLower.includes('i own') ||
-      textLower.includes('acres of') ||
+      textLower.includes('acres') ||
+      textLower.includes('acre') ||
       textLower.includes('register') ||
       rawText.includes('నాకు') ||
       rawText.includes('నా పొలం') ||
@@ -399,7 +653,6 @@ export class ConversationEngine {
 
     if (!hasDeclaration) return null;
 
-    // Check for land declaration: "I have 2 acres", "రెండు ఎకరాలు", "दो एकड़"
     const hasLandWord =
       textLower.includes('acre') ||
       textLower.includes('acres') ||
@@ -413,69 +666,63 @@ export class ConversationEngine {
       rawText.includes('जमीन') ||
       rawText.includes('खेत');
 
-    // Extract area number
-    let area = 0;
-    if (textLower.includes('two') || textLower.includes('2') || rawText.includes('రెండు') || rawText.includes('दो')) area = 2;
-    else if (textLower.includes('three') || textLower.includes('3') || rawText.includes('మూడు') || rawText.includes('तीन')) area = 3;
-    else if (textLower.includes('four') || textLower.includes('4') || rawText.includes('నాలుగు') || rawText.includes('चार')) area = 4;
-    else if (textLower.includes('five') || textLower.includes('5') || rawText.includes('ఐదు') || rawText.includes('पांच')) area = 5;
-    else if (textLower.includes('one') || textLower.includes('1') || rawText.includes('ఒక') || rawText.includes('ఒకటి') || rawText.includes('एक')) area = 1;
-    else {
-      const match = textLower.match(/(\d+(\.\d+)?)\s*(acre|acres|ఎకర|एकड़)/);
-      if (match) area = parseFloat(match[1]);
-    }
+    const area = extractAreaAcres(textLower, rawText);
 
     if (hasLandWord && area > 0) {
-      let detectedDistrict = this.context.district || 'Guntur';
-      if (textLower.includes('guntur') || rawText.includes('గుంటూరు') || rawText.includes('गुंटूर')) detectedDistrict = 'Guntur';
-      else if (textLower.includes('warangal') || rawText.includes('వరంగల్') || rawText.includes('वारंगल')) detectedDistrict = 'Warangal';
-      else if (textLower.includes('kurnool') || rawText.includes('కర్నూలు')) detectedDistrict = 'Kurnool';
-      else if (textLower.includes('krishna') || rawText.includes('కృష్ణా')) detectedDistrict = 'Krishna';
-      else if (textLower.includes('khammam') || rawText.includes('ఖమ్మం')) detectedDistrict = 'Khammam';
-      else if (textLower.includes('indore') || rawText.includes('इन्दौर') || rawText.includes('इंदौर')) detectedDistrict = 'Indore';
+      const detectedDistrict = detectDistrictInText(textLower, rawText);
+      const finalDistrict = detectedDistrict || this.context.district || 'Guntur';
+      if (detectedDistrict) {
+        this.districtExplicitlyConfirmed = true;
+      }
 
-      const statedDistrictInUtterance =
-        textLower.includes('guntur') ||
-        textLower.includes('warangal') ||
-        textLower.includes('kurnool') ||
-        textLower.includes('krishna') ||
-        textLower.includes('khammam') ||
-        textLower.includes('indore') ||
-        rawText.includes('గుంటూరు') ||
-        rawText.includes('गुंटूर') ||
-        rawText.includes('इंदौर');
-
-      this.context.district = detectedDistrict;
-      this.activeFarm = {
-        id: 'farm-' + Date.now(),
+      this.context.district = finalDistrict;
+      const farm: Farm = {
+        id: this.ctxManager.activeFarm?.id || 'farm-' + Date.now(),
         name: 'My Farm',
         totalArea: area,
         areaUnit: 'acres',
         state: this.context.state || 'Andhra Pradesh',
-        district: detectedDistrict,
+        district: finalDistrict,
         irrigationSource: 'borewell',
-        createdAt: Date.now(),
+        createdAt: this.ctxManager.activeFarm?.createdAt || Date.now(),
         updatedAt: Date.now()
       };
+      this.ctxManager.activeFarm = farm;
+      indexedDbService.saveFarm(farm).catch(() => {});
 
-      // Persist to IndexedDB
-      indexedDbService.saveFarm(this.activeFarm).catch(() => {});
+      // Check if crop was ALSO stated in same utterance
+      this.detectCrop(textLower);
+      if (this.context.activeCrop) {
+        const crop = this.context.activeCrop;
+        const plan = cropPlanningService.generatePlan(farm.id, crop, area, undefined, 'acres');
+        this.ctxManager.activePlan = plan;
+        indexedDbService.saveCropPlan(plan).catch(() => {});
+        this.ctxManager.pendingQuestion = this.districtExplicitlyConfirmed ? { type: 'irrigation' } : { type: 'district' };
 
-      if (statedDistrictInUtterance) {
-        this.pendingFarmSlot = 'crop';
         const responseText = this.getLocalizedText({
-          en: `I have registered your ${area}-acre farm in ${detectedDistrict}. What crop are you planning to cultivate?`,
+          en: `I registered your ${area}-acre ${crop.toLowerCase()} farm${detectedDistrict ? ` in ${detectedDistrict}` : ''}. ${this.districtExplicitlyConfirmed ? 'Are you using drip irrigation or flood irrigation?' : 'Which district is your farm located in?'}`,
+          te: `మీ ${area} ఎకరాల ${crop} పొలాన్ని నమోదు చేశాను. ${this.districtExplicitlyConfirmed ? 'మీరు డ్రిప్ ఇరిగేషన్ వాడుతున్నారా లేదా ఫ్లడ్ ఇరిగేషన్ వాడుతున్నారా?' : 'మీ పొలం ఏ జిల్లాలో ఉంది?'}`,
+          hi: `आपकी ${area} एकड़ ${crop} की खेती दर्ज कर ली गई है। ${this.districtExplicitlyConfirmed ? 'क्या आप ड्रिप सिंचाई उपयोग कर रहे हैं या सामान्य सिंचाई?' : 'आपका खेत किस जिले में है?'}`
+        });
+        this.addAssistantTurn(responseText);
+        return { responseText, isDiagnosticComplete: false, intent: 'farm_registration' };
+      }
+
+      if (detectedDistrict) {
+        this.ctxManager.pendingQuestion = { type: 'crop' };
+        const responseText = this.getLocalizedText({
+          en: `I have registered your ${area}-acre farm in ${detectedDistrict}. Which crop are you planning to cultivate?`,
           te: `మీ ${area} ఎకరాల పొలాన్ని ${detectedDistrict} జిల్లాలో నమోదు చేశాను. మీరు ఏ పంట సాగు చేయాలనుకుంటున్నారు?`,
           hi: `मैंने ${detectedDistrict} में आपके ${area} एकड़ खेत को दर्ज कर लिया है। आप कौन सी फसल उगाने की योजना बना रहे हैं?`
         });
         this.addAssistantTurn(responseText);
         return { responseText, isDiagnosticComplete: false, intent: 'farm_registration' };
       } else {
-        this.pendingFarmSlot = 'district';
+        this.ctxManager.pendingQuestion = { type: 'crop' };
         const responseText = this.getLocalizedText({
-          en: `I can help you manage your ${area}-acre farm. Which district is your farm located in?`,
-          te: `మీ ${area} ఎకరాల పొలాన్ని నిర్వహించడానికి నేను సహాయం చేస్తాను. మీ పొలం ఏ జిల్లాలో ఉంది?`,
-          hi: `मैं आपके ${area} एकड़ खेत के प्रबंधन में मदद कर सकता हूँ। आपका खेत किस जिले में स्थित है?`
+          en: `That's great — I registered your ${area}-acre farm. Which crop are you planning to cultivate?`,
+          te: `చాలా మంచిది — మీ ${area} ఎకరాల పొలాన్ని నమోదు చేశాను. మీరు ఏ పంట సాగు చేయాలనుకుంటున్నారు?`,
+          hi: `बहुत बढ़िया — मैंने आपकी ${area} एकड़ जमीन दर्ज कर ली है। आप कौन सी फसल उगाने की योजना बना रहे हैं?`
         });
         this.addAssistantTurn(responseText);
         return { responseText, isDiagnosticComplete: false, intent: 'farm_registration' };
@@ -485,128 +732,343 @@ export class ConversationEngine {
     return null;
   }
 
-  private handlePendingFarmSlot(textLower: string, rawText: string): ProcessedResponse | null {
-    if (this.pendingFarmSlot === 'district') {
-      // Check if farmer mentioned a crop instead of district
+  // ==========================================
+  // MULTI-TURN SLOT FILLING HANDLER (SECTION 2 & 7)
+  // ==========================================
+
+  private handlePendingQuestion(textLower: string, rawText: string): ProcessedResponse | null {
+    const pq = this.ctxManager.pendingQuestion;
+    if (!pq) return null;
+
+    // 1. Crop selection slot ("Chilli", "Cotton", etc.)
+    if (pq.type === 'crop') {
       this.detectCrop(textLower);
-      if (this.context.activeCrop) {
-        this.pendingFarmSlot = null;
-        const crop = this.context.activeCrop;
-        const acres = this.activeFarm ? this.activeFarm.totalArea : 2.0;
+      const crop = this.context.activeCrop;
+      if (!crop) return null;
 
-        const plan = cropPlanningService.generatePlan(
-          this.activeFarm?.id || 'farm-1',
-          crop,
-          acres,
-          undefined,
-          'acres'
-        );
-        this.activePlan = plan;
-        indexedDbService.saveCropPlan(plan).catch(() => {});
+      this.ctxManager.lastTopicCrop = crop;
+      const acres = this.ctxManager.activeFarm?.totalArea || 2;
+      const farmId = this.ctxManager.activeFarm?.id || 'farm-1';
 
-        const responseText = this.getLocalizedText({
-          en: `I can prepare a ${crop.toLowerCase()} cultivation plan for your ${acres} acres. Do you know which ${crop.toLowerCase()} variety you want to grow?`,
-          te: `మీ ${acres} ఎకరాలకు ${crop} సాగు ప్రణాళిక తయారు చేయగలను. మీరు ఏ రకం ${crop} వేయాలనుకుంటున్నారో తెలుసా?`,
-          hi: `मैं आपके ${acres} एकड़ के लिए ${crop} की खेती की योजना तैयार कर सकता हूँ। क्या आप जानते हैं कि आप ${crop} की कौन सी किस्म उगाना चाहते हैं?`
-        });
-
-        this.addAssistantTurn(responseText);
-        return { responseText, isDiagnosticComplete: false, intent: 'crop_planning' };
-      }
-
-      let district = '';
-      if (textLower.includes('guntur') || rawText.includes('గుంటూరు') || rawText.includes('गुंटूर')) district = 'Guntur';
-      else if (textLower.includes('warangal') || rawText.includes('వరంగల్') || rawText.includes('वारंगल')) district = 'Warangal';
-      else if (textLower.includes('kurnool') || rawText.includes('కర్నూలు')) district = 'Kurnool';
-      else if (textLower.includes('krishna') || rawText.includes('కృష్ణా')) district = 'Krishna';
-      else if (textLower.includes('khammam') || rawText.includes('ఖమ్మం')) district = 'Khammam';
-      else if (textLower.includes('indore') || rawText.includes('इन्दौर') || rawText.includes('इंदौर')) district = 'Indore';
-      else {
-        district = textTrim(rawText.replace(/district|జిల్లా|जिला/gi, ''));
-      }
-
-      if (district) {
-        this.context.district = district;
-        if (this.activeFarm) {
-          this.activeFarm.district = district;
-          indexedDbService.saveFarm(this.activeFarm).catch(() => {});
-        }
-
-        this.pendingFarmSlot = 'crop';
-
-        const responseText = this.getLocalizedText({
-          en: `Great. What crop are you planning to cultivate?`,
-          te: `చాలా మంచిది. మీరు ఏ పంట సాగు చేయాలనుకుంటున్నారు?`,
-          hi: `बहुत अच्छा। आप कौन सी फसल उगाने की योजना बना रहे हैं?`
-        });
-
-        this.addAssistantTurn(responseText);
-        return { responseText, isDiagnosticComplete: false, intent: 'farm_registration' };
-      }
-    }
-
-    if (this.pendingFarmSlot === 'crop') {
-      this.detectCrop(textLower);
-      const crop = this.context.activeCrop || 'Chilli';
-      this.pendingFarmSlot = 'variety';
-
-      const acres = this.activeFarm ? this.activeFarm.totalArea : 2.0;
-
-      const plan = cropPlanningService.generatePlan(
-        this.activeFarm?.id || 'farm-1',
-        crop,
-        acres,
-        undefined,
-        'acres'
-      );
-      this.activePlan = plan;
+      // Create plan immediately so crop context is persisted cleanly
+      const plan = cropPlanningService.generatePlan(farmId, crop, acres, undefined, 'acres');
+      this.ctxManager.activePlan = plan;
       indexedDbService.saveCropPlan(plan).catch(() => {});
 
-      const responseText = this.getLocalizedText({
-        en: `I can prepare a ${crop.toLowerCase()} cultivation plan for your ${acres} acres. Do you know which ${crop.toLowerCase()} variety you want to grow?`,
-        te: `మీ ${acres} ఎకరాలకు ${crop} సాగు ప్రణాళిక తయారు చేయగలను. మీరు ఏ రకం ${crop} వేయాలనుకుంటున్నారో తెలుసా?`,
-        hi: `मैं आपके ${acres} एकड़ के लिए ${crop} की खेती की योजना तैयार कर सकता हूँ। क्या आप जानते हैं कि आप ${crop} की कौन सी किस्म उगाना चाहते हैं?`
-      });
+      if (acres === 2) {
+        this.ctxManager.pendingQuestion = { type: 'confirm_crop_area', data: { crop, acres } };
+        const msg = this.getLocalizedText({
+          en: `Are you planning to grow ${crop.toLowerCase()} on both acres?`,
+          te: `మీరు రెండు ఎకరాలలోనూ ${crop} సాగు చేయాలనుకుంటున్నారా?`,
+          hi: `क्या आप दोनों एकड़ में ${crop} उगाने की योजना बना रहे हैं?`
+        });
+        this.addAssistantTurn(msg);
+        return { responseText: msg, isDiagnosticComplete: false, intent: 'crop_planning' };
+      }
 
-      this.addAssistantTurn(responseText);
-      return { responseText, isDiagnosticComplete: false, intent: 'crop_planning' };
+      if (!this.districtExplicitlyConfirmed) {
+        this.ctxManager.pendingQuestion = { type: 'district', data: { crop } };
+        const msg = this.getLocalizedText({
+          en: `Which district is your ${crop.toLowerCase()} farm located in?`,
+          te: `మీ ${crop} పొలం ఏ జిల్లాలో ఉంది?`,
+          hi: `आपका ${crop} का खेत किस जिले में स्थित है?`
+        });
+        this.addAssistantTurn(msg);
+        return { responseText: msg, isDiagnosticComplete: false, intent: 'farm_registration' };
+      }
+
+      this.ctxManager.pendingQuestion = { type: 'irrigation', data: { crop } };
+      const msg = this.getLocalizedText({
+        en: `Understood, ${crop.toLowerCase()} on ${acres} acres. Are you using drip irrigation or flood irrigation?`,
+        te: `సరే, ${acres} ఎకరాలలో ${crop}. మీరు డ్రిప్ ఇరిగేషన్ లేదా సాధారణ నీటి పారుదల ఉపయోగిస్తున్నారా?`,
+        hi: `समझ गया, ${acres} एकड़ में ${crop}। क्या आप ड्रिप सिंचाई या सामान्य सिंचाई का उपयोग कर रहे हैं?`
+      });
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: false, intent: 'crop_planning' };
     }
 
-    if (this.pendingFarmSlot === 'variety') {
-      this.pendingFarmSlot = null;
-      const crop = this.context.activeCrop || 'Chilli';
-      const acres = this.activeFarm ? this.activeFarm.totalArea : 2.0;
-      let variety = 'Standard ICAR Recommended';
-      if (textLower.includes('teja') || rawText.includes('తేజ')) variety = 'Teja';
-      else if (textLower.includes('guntur') || rawText.includes('సన్నం')) variety = 'Guntur Sannam';
-      else if (textLower.includes('us 341') || textLower.includes('341')) variety = 'US 341';
-      else if (rawText.length > 2 && !textLower.includes('no') && !textLower.includes('not') && !textLower.includes('dont')) {
-        variety = textTrim(rawText);
-      }
-      this.context.cropVariety = variety;
+    // 2. Confirm crop area ("Yes" -> create Field, ask district or irrigation)
+    if (pq.type === 'confirm_crop_area') {
+      const crop = pq.data?.crop || this.context.activeCrop || 'Chilli';
+      const acres = pq.data?.acres || this.ctxManager.activeFarm?.totalArea || 2;
+      const isYes = isAffirmativeUtterance(textLower, rawText);
 
+      if (isYes) {
+        const field: Field = {
+          id: `field-${Date.now()}`,
+          farmId: this.ctxManager.activeFarm?.id || 'farm-1',
+          name: `${crop} Main Field`,
+          area: acres,
+          areaUnit: 'acres',
+          currentCrop: crop,
+          season: 'Kharif',
+          createdAt: Date.now()
+        };
+        this.ctxManager.fields = [field];
+        this.ctxManager.activeField = field;
+        indexedDbService.saveField(field).catch(() => {});
+
+        if (!this.districtExplicitlyConfirmed) {
+          this.ctxManager.pendingQuestion = { type: 'district', data: { crop } };
+          const msg = this.getLocalizedText({
+            en: 'Which district is your farm located in?',
+            te: 'మీ పొలం ఏ జిల్లాలో ఉంది?',
+            hi: 'आपका खेत किस जिले में स्थित है?'
+          });
+          this.addAssistantTurn(msg);
+          return { responseText: msg, isDiagnosticComplete: false, intent: 'farm_registration' };
+        }
+
+        this.ctxManager.pendingQuestion = { type: 'irrigation', data: { crop } };
+        const msg = this.getLocalizedText({
+          en: 'Thank you. Are you using drip irrigation or flood irrigation?',
+          te: 'ధన్యవాదాలు. మీరు డ్రిప్ ఇరిగేషన్ లేదా సాధారణ నీటి పారుదల వాడుతున్నారా?',
+          hi: 'धन्यवाद। क्या आप ड्रिप सिंचाई या सामान्य सिंचाई का उपयोग कर रहे हैं?'
+        });
+        this.addAssistantTurn(msg);
+        return { responseText: msg, isDiagnosticComplete: false, intent: 'farm_registration' };
+      }
+
+      // If user gives a different acreage like "One acre"
+      const altArea = extractAreaAcres(textLower, rawText);
+      if (altArea > 0) {
+        const field: Field = {
+          id: `field-${Date.now()}`,
+          farmId: this.ctxManager.activeFarm?.id || 'farm-1',
+          name: `${crop} Field`,
+          area: altArea,
+          areaUnit: 'acres',
+          currentCrop: crop,
+          season: 'Kharif',
+          createdAt: Date.now()
+        };
+        this.ctxManager.fields.push(field);
+        this.ctxManager.activeField = field;
+        indexedDbService.saveField(field).catch(() => {});
+        const plan = cropPlanningService.generatePlan(field.farmId, crop, altArea, undefined, 'acres', field.id);
+        this.ctxManager.activePlan = plan;
+        indexedDbService.saveCropPlan(plan).catch(() => {});
+        this.ctxManager.pendingQuestion = { type: 'district', data: { crop } };
+        const msg = this.getLocalizedText({
+          en: `Noted, ${altArea} acre(s) for ${crop.toLowerCase()}. Which district is your farm located in?`,
+          te: `సరే, ${altArea} ఎకరాలలో ${crop}. మీ పొలం ఏ జిల్లాలో ఉంది?`,
+          hi: `ठीक है, ${altArea} एकड़ में ${crop}। आपका खेत किस जिले में है?`
+        });
+        this.addAssistantTurn(msg);
+        return { responseText: msg, isDiagnosticComplete: false, intent: 'farm_registration' };
+      }
+      return null;
+    }
+
+    // 3. District slot ("Guntur", "Warangal", etc.)
+    if (pq.type === 'district') {
+      const detected = detectDistrictInText(textLower, rawText) || textTrim(rawText.replace(/district|జిల్లా|जिला|my farm is in|in/gi, ''));
+      if (detected && detected.length >= 2) {
+        this.context.district = detected;
+        this.districtExplicitlyConfirmed = true;
+        if (this.ctxManager.activeFarm) {
+          this.ctxManager.activeFarm.district = detected;
+          indexedDbService.saveFarm(this.ctxManager.activeFarm).catch(() => {});
+        }
+        this.ctxManager.pendingQuestion = { type: 'irrigation' };
+        const msg = this.getLocalizedText({
+          en: `Thank you. Your farm in ${detected} is saved. Are you using drip irrigation or flood irrigation?`,
+          te: `ధన్యవాదాలు. ${detected} జిల్లాలో మీ పొలం వివరాలు భద్రపరచబడ్డాయి. మీరు డ్రిప్ ఇరిగేషన్ వాడుతున్నారా లేదా ఫ్లడ్ ఇరిగేషన్ వాడుతున్నారా?`,
+          hi: `धन्यवाद। ${detected} जिले में आपका खेत दर्ज हो गया है। क्या आप ड्रिप सिंचाई या सामान्य सिंचाई का उपयोग कर रहे हैं?`
+        });
+        this.addAssistantTurn(msg);
+        return { responseText: msg, isDiagnosticComplete: false, intent: 'farm_registration' };
+      }
+      return null;
+    }
+
+    // 4. Irrigation slot ("Drip irrigation", "Flood", "Borewell", etc.)
+    if (pq.type === 'irrigation') {
+      let irri: IrrigationSource = 'borewell';
+      if (textLower.includes('drip') || rawText.includes('డ్రిప్') || rawText.includes('బిందు') || rawText.includes('ड्रिप') || rawText.includes('टपक')) {
+        irri = 'drip';
+      } else if (textLower.includes('flood') || textLower.includes('canal') || rawText.includes('కాలువ') || rawText.includes('नहर') || rawText.includes('खुली')) {
+        irri = 'canal';
+      } else if (textLower.includes('sprinkler') || rawText.includes('తుంపర') || rawText.includes('स्प्रिंकलर')) {
+        irri = 'sprinkler';
+      } else if (textLower.includes('rain') || rawText.includes('వర్ష') || rawText.includes('वर्षा')) {
+        irri = 'rainfed';
+      } else if (!textLower.includes('irrigat') && !textLower.includes('water') && !textLower.includes('bore')) {
+        return null;
+      }
+
+      if (this.ctxManager.activeFarm) {
+        this.ctxManager.activeFarm.irrigationSource = irri;
+        indexedDbService.saveFarm(this.ctxManager.activeFarm).catch(() => {});
+      }
+      if (this.ctxManager.activeField) {
+        this.ctxManager.activeField.irrigationSource = irri;
+        indexedDbService.saveField(this.ctxManager.activeField).catch(() => {});
+      }
+
+      const crop = this.context.activeCrop || 'Chilli';
+      this.ctxManager.pendingQuestion = { type: 'variety', data: { crop } };
+      const msg = this.getLocalizedText({
+        en: `Understood. Do you already have a ${crop.toLowerCase()} variety in mind?`,
+        te: `సరే, అర్థమైంది. మీరు ఏ రకం ${crop} విత్తనం వేయాలనుకుంటున్నారో నిర్ణయించుకున్నారా?`,
+        hi: `समझ गया। क्या आपने पहले से ${crop} की कोई किस्म तय कर ली है?`
+      });
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: false, intent: 'crop_planning' };
+    }
+
+    // 5. Variety slot ("I haven't decided yet", "Teja", etc.)
+    if (pq.type === 'variety') {
+      this.ctxManager.pendingQuestion = null;
+      const crop = pq.data?.crop || this.context.activeCrop || 'Chilli';
+      const acres = this.ctxManager.activeFarm?.totalArea || 2;
+      const template = cropPlanningService.findTemplate(crop);
+
+      const undecided =
+        textLower.includes("haven't decided") ||
+        textLower.includes('havent decided') ||
+        textLower.includes('not decided') ||
+        textLower.includes('not sure') ||
+        textLower.includes('recommend') ||
+        textLower.includes("don't know") ||
+        textLower.includes('dont know') ||
+        rawText.includes('తెలియదు') ||
+        rawText.includes('చెప్పండి') ||
+        rawText.includes('तय नहीं');
+
+      if (undecided) {
+        const varieties = template?.recommendedVarieties.slice(0, 3).join(', ') || 'regionally verified varieties';
+        const src = template?.sourceOrg || 'ICAR / State Agricultural University';
+        const msg = this.getLocalizedText({
+          en: `No problem. I can help you compare suitable ${crop.toLowerCase()} varieties using regional agricultural recommendations such as ${varieties} (Source: ${src}).`,
+          te: `పర్వాలేదు. ప్రాంతీయ వ్యవసాయ సిఫార్సుల ప్రకారం ${varieties} వంటి మేలైన రకాలను ఎంచుకోవడంలో నేను సహాయం చేస్తాను (ఆధారం: ${src}).`,
+          hi: `कोई बात नहीं। क्षेत्रीय कृषि सिफारिशों के अनुसार ${varieties} जैसी उपयुक्त किस्मों की तुलना करने में मैं आपकी मदद कर सकता हूँ (स्रोत: ${src})।`
+        });
+        this.addAssistantTurn(msg);
+        return { responseText: msg, isDiagnosticComplete: true, intent: 'crop_planning' };
+      }
+
+      const variety = textTrim(rawText) || template?.recommendedVarieties[0] || 'Standard';
+      this.context.cropVariety = variety;
       const plan = cropPlanningService.generatePlan(
-        this.activeFarm?.id || 'farm-1',
+        this.ctxManager.activeFarm?.id || 'farm-1',
         crop,
         acres,
         variety,
-        'acres'
+        'acres',
+        this.ctxManager.activeField?.id
       );
-      this.activePlan = plan;
+      this.ctxManager.activePlan = plan;
       indexedDbService.saveCropPlan(plan).catch(() => {});
 
-      const seedQty = plan.seedRequirement.totalRequired;
-      const responseText = this.getLocalizedText({
-        en: `I have prepared a ${variety} ${crop.toLowerCase()} plan for your ${acres} acres. Seed requirement: ${seedQty} ${plan.seedRequirement.unit}. Estimated fertilizer: 70 kg DAP and 40 kg Potash. Saved to your farm records.`,
-        te: `మీ ${acres} ఎకరాలకు ${variety} ${crop} సాగు ప్రణాళిక సిద్ధం చేశాను. అవసరమైన విత్తనాలు: ${seedQty} ${plan.seedRequirement.unit}. ఎరువులు: 70 కేజీల DAP మరియు 40 కేజీల పొటాష్. రికార్డుల్లో భద్రపరచబడింది.`,
-        hi: `आपके ${acres} एकड़ के लिए ${variety} ${crop} की खेती की योजना तैयार कर ली गई है। आवश्यक बीज: ${seedQty} ${plan.seedRequirement.unit}। उर्वरक: 70 किलो DAP और 40 किलो पोटाश। रिकॉर्ड में सुरक्षित कर लिया गया है।`
+      const msg = this.getLocalizedText({
+        en: `Saved ${variety} variety for your ${acres}-acre ${crop.toLowerCase()} crop plan. Recommended seed requirement: ${plan.seedRequirement.totalRequired} ${plan.seedRequirement.unit}.`,
+        te: `మీ ${acres} ఎకరాల ${crop} కోసం ${variety} రకం నమోదు చేశాను. అవసరమైన విత్తనాలు: ${plan.seedRequirement.totalRequired} ${plan.seedRequirement.unit}.`,
+        hi: `आपकी ${acres} एकड़ ${crop} योजना के लिए ${variety} किस्म दर्ज कर ली गई है। आवश्यक बीज: ${plan.seedRequirement.totalRequired} ${plan.seedRequirement.unit}।`
       });
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: true, intent: 'crop_planning' };
+    }
 
-      this.addAssistantTurn(responseText);
-      return { responseText, isDiagnosticComplete: true, intent: 'crop_planning' };
+    // 6. Purchase Item slot ("Which fertilizer did you purchase?" -> "Urea")
+    if (pq.type === 'purchase_item') {
+      const product = extractInputProduct(textLower, rawText);
+      const itemName = product ? product.itemName : textTrim(rawText);
+      const qty = pq.data?.qty || 20;
+      const unit = pq.data?.unit || 'kg';
+      const category = product?.category || pq.data?.category || 'fertilizer';
+
+      // Ask total cost next if missing!
+      const costFound = extractCostRupees(textLower, rawText);
+      if (costFound !== null) {
+        this.ctxManager.pendingQuestion = null;
+        return this.queuePurchaseForConfirmation(itemName, category, qty, unit, costFound);
+      }
+
+      this.ctxManager.pendingQuestion = {
+        type: 'purchase_cost',
+        data: { itemName, category, qty, unit }
+      };
+      const msg = this.getLocalizedText({
+        en: `What was the total cost for ${qty} ${unit} of ${itemName}?`,
+        te: `${qty} ${unit} ${itemName} కు మొత్తం ధర ఎంత అయ్యింది?`,
+        hi: `${qty} ${unit} ${itemName} की कुल कीमत कितनी थी?`
+      });
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: false, intent: 'purchase_record' };
+    }
+
+    // 7. Purchase Cost slot ("₹500")
+    if (pq.type === 'purchase_cost') {
+      const costFound = extractCostRupees(textLower, rawText) ?? extractStandaloneNumber(textLower);
+      if (costFound !== null) {
+        const { itemName, category, qty, unit } = pq.data || {};
+        this.ctxManager.pendingQuestion = null;
+        return this.queuePurchaseForConfirmation(itemName || 'Urea', category || 'fertilizer', qty || 20, unit || 'kg', costFound);
+      }
+      return null;
+    }
+
+    // 8. Usage Field clarification ("Was this applied to your chilli field?" -> "Yes" or field name)
+    if (pq.type === 'usage_field') {
+      const resolvedField = this.ctxManager.resolveFieldReference(textLower);
+      const isYes = isAffirmativeUtterance(textLower, rawText);
+      if (isYes || resolvedField) {
+        const { productName, qty, unit, activityType, crop } = pq.data || {};
+        const finalCrop = (!isYes && resolvedField?.currentCrop) ? resolvedField.currentCrop : (crop || resolvedField?.currentCrop || this.context.activeCrop || 'Chilli');
+        this.ctxManager.pendingQuestion = null;
+        return this.executeUsageTransaction(finalCrop, resolvedField?.id, productName, qty, unit, activityType);
+      }
+      return null;
+    }
+
+    // 9. Inventory scope clarification ("Sure. Which crop or farm should I check?" -> "My chilli crop")
+    if (pq.type === 'inventory_scope') {
+      this.detectCrop(textLower);
+      this.ctxManager.pendingQuestion = null;
+      return this.buildInventoryReportResponse(textLower, rawText);
     }
 
     return null;
+  }
+
+  private queuePurchaseForConfirmation(
+    itemName: string,
+    category: InputCategory,
+    qty: number,
+    unit: string,
+    totalCost: number
+  ): ProcessedResponse {
+    const crop = this.context.activeCrop || this.ctxManager.activeField?.currentCrop || 'General';
+    const purchase: FarmPurchase = {
+      id: 'pur-' + Date.now(),
+      idempotencyKey: generateUUID(),
+      date: new Date().toISOString().split('T')[0],
+      timestamp: Date.now(),
+      crop,
+      fieldId: this.ctxManager.activeField?.id,
+      itemName,
+      category,
+      quantity: qty,
+      unit,
+      price: +(totalCost / Math.max(1, qty)).toFixed(2),
+      totalCost
+    };
+
+    const unitLabel = unit === 'kg' ? 'kilograms' : unit;
+    this.pendingConfirmation = {
+      type: 'purchase',
+      data: purchase,
+      description: {
+        en: `You purchased ${qty} ${unitLabel} of ${itemName} for ₹${totalCost}. Shall I record it?`,
+        te: `మీరు ₹${totalCost} కు ${qty} ${unit} ${itemName} కొనుగోలు చేశారు. దీన్ని నమోదు చేయమంటారా? అవును లేదా కాదు అని చెప్పండి.`,
+        hi: `आपने ₹${totalCost} में ${qty} ${unit} ${itemName} खरीदा है। क्या मैं इसे दर्ज करूँ? हाँ या नहीं कहें।`
+      }
+    };
+
+    const msg = this.getLocalizedText(this.pendingConfirmation.description);
+    this.addAssistantTurn(msg);
+    return { responseText: msg, isDiagnosticComplete: false, intent: 'transaction_confirm' };
   }
 
   // ==========================================
@@ -616,12 +1078,17 @@ export class ConversationEngine {
   private checkCropPlanningIntent(textLower: string, rawText: string): ProcessedResponse | null {
     const isPlanRequest =
       textLower.includes('cultivate') ||
+      textLower.includes('want to grow') ||
       textLower.includes('crop plan') ||
       textLower.includes('cultivation plan') ||
+      textLower.includes('prepare a plan') ||
+      textLower.includes('prepare plan') ||
       textLower.includes('planning to grow') ||
       textLower.includes('seed do i need') ||
       textLower.includes('seed requirement') ||
       textLower.includes('how much seed') ||
+      textLower.includes('fertilizer is required') ||
+      textLower.includes('what fertilizer') ||
       rawText.includes('సాగు చేయాలనుకుంటున్నాను') ||
       rawText.includes('సాగు ప్రణాళిక') ||
       rawText.includes('విత్తనాలు ఎంత కావాలి') ||
@@ -635,60 +1102,53 @@ export class ConversationEngine {
 
     if (!isPlanRequest) return null;
 
+    this.ctxManager.pendingQuestion = null;
     this.detectCrop(textLower);
-    const crop = this.context.activeCrop || (this.activePlan ? this.activePlan.crop : 'Chilli');
-    const acres = this.activeFarm ? this.activeFarm.totalArea : 2.0;
+    const crop = this.ctxManager.resolveCropReference(textLower) || 'Chilli';
+    this.context.activeCrop = crop;
+    this.ctxManager.lastTopicCrop = crop;
 
-    // Check if specifically asking for seed requirements
+    const acres = extractAreaAcres(textLower, rawText) || this.ctxManager.activeFarm?.totalArea || 1;
+    const plan = cropPlanningService.generatePlan(
+      this.ctxManager.activeFarm?.id || 'farm-1',
+      crop,
+      acres,
+      undefined,
+      'acres',
+      this.ctxManager.activeField?.id
+    );
+    this.ctxManager.activePlan = plan;
+    indexedDbService.saveCropPlan(plan).catch(() => {});
+
     const isSeedOnlyQuery =
-      textLower.includes('seed') &&
-      (textLower.includes('how much') || textLower.includes('need') || textLower.includes('requirement')) ||
+      (textLower.includes('seed') && (textLower.includes('how much') || textLower.includes('need') || textLower.includes('requirement'))) ||
       rawText.includes('విత్తనాలు ఎంత') ||
       rawText.includes('విత్తనాల పరిమాణం') ||
       rawText.includes('कितना बीज');
 
     if (isSeedOnlyQuery) {
-      const plan = cropPlanningService.generatePlan(
-        this.activeFarm?.id || 'farm-1',
-        crop,
-        acres,
-        undefined,
-        'acres'
-      );
-      this.activePlan = plan;
-      indexedDbService.saveCropPlan(plan).catch(() => {});
-
       const seedQty = plan.seedRequirement.totalRequired;
       const unit = plan.seedRequirement.unit;
-
       const responseText = this.getLocalizedText({
         en: `For your ${acres} acres of ${crop}, the recommended seed requirement is ${seedQty} ${unit}. Seed treatment: ${plan.seedRequirement.treatment.en} Source: ${plan.sourceOrg}.`,
         te: `మీ ${acres} ఎకరాల ${crop} పంటకు సిఫార్సు చేసిన విత్తన మోతాదు ${seedQty} ${unit}. విత్తన శుద్ధి: ${plan.seedRequirement.treatment.te} ఆధారం: ${plan.sourceOrg}.`,
         hi: `आपकी ${acres} एकड़ ${crop} की खेती के लिए अनुशंसित बीज की मात्रा ${seedQty} ${unit} है। बीज उपचार: ${plan.seedRequirement.treatment.hi} स्रोत: ${plan.sourceOrg}।`
       });
-
       this.addAssistantTurn(responseText);
       return { responseText, isDiagnosticComplete: true, intent: 'crop_planning' };
     }
 
-    // Comprehensive Cultivation Plan
-    const plan = cropPlanningService.generatePlan(
-      this.activeFarm?.id || 'farm-1',
-      crop,
-      acres,
-      undefined,
-      'acres'
-    );
-    this.activePlan = plan;
-    indexedDbService.saveCropPlan(plan).catch(() => {});
+    const fertSummary = plan.plannedInputs
+      .slice(0, 3)
+      .map((i) => `${i.totalEstimated} ${i.unit} ${i.name}`)
+      .join(', ');
 
     const seedQty = plan.seedRequirement.totalRequired;
     const estBudget = plan.estimatedExpenses.total;
-
     const responseText = this.getLocalizedText({
-      en: `I have prepared a verified ${crop.toLowerCase()} cultivation plan for your ${acres} acres. Seed requirement: ${seedQty} ${plan.seedRequirement.unit}. Estimated fertilizer: 70 kg DAP and 40 kg Potash, followed by top dressings. Total estimated input budget: ₹${estBudget}. I have saved this plan to your farm records.`,
-      te: `మీ ${acres} ఎకరాల ${crop} పంటకు ప్రామాణిక సాగు ప్రణాళిక సిద్ధం చేశాను. అవసరమైన విత్తనాలు: ${seedQty} ${plan.seedRequirement.unit}. ఎరువులు: బసాల్ డోస్ గా 70 కేజీల DAP మరియు 40 కేజీల పొటాష్. మొత్తం అంచనా ఖర్చు: ₹${estBudget}. ఈ ప్రణాళిక మీ ఫామ్ రికార్డులలో భద్రపరచబడింది.`,
-      hi: `आपकी ${acres} एकड़ ${crop} की खेती के लिए प्रमाणित फसल योजना तैयार कर ली गई है। आवश्यक बीज: ${seedQty} ${plan.seedRequirement.unit}। उर्वरक: बेसल खुराक में 70 किलो DAP और 40 किलो पोटाश। कुल अनुमानित इनपुट बजट: ₹${estBudget}। यह योजना आपके रिकॉर्ड में सुरक्षित कर ली गई है।`
+      en: `I prepared a verified ${crop.toLowerCase()} cultivation plan for ${acres} acre(s). Seed requirement: ${seedQty} ${plan.seedRequirement.unit}. Key fertilizers: ${fertSummary}. Estimated input budget: ₹${estBudget} (Source: ${plan.sourceOrg}). Saved locally.`,
+      te: `మీ ${acres} ఎకరాల ${crop} పంటకు ప్రామాణిక సాగు ప్రణాళిక సిద్ధం చేశాను. అవసరమైన విత్తనాలు: ${seedQty} ${plan.seedRequirement.unit}. ఎరువులు: ${fertSummary}. అంచనా ఖర్చు: ₹${estBudget}. రికార్డులలో భద్రపరచబడింది.`,
+      hi: `आपकी ${acres} एकड़ ${crop} के लिए प्रमाणित फसल योजना तैयार है। आवश्यक बीज: ${seedQty} ${plan.seedRequirement.unit}। मुख्य उर्वरक: ${fertSummary}। अनुमानित बजट: ₹${estBudget}। रिकॉर्ड में सुरक्षित कर ली गई है।`
     });
 
     this.addAssistantTurn(responseText);
@@ -696,13 +1156,14 @@ export class ConversationEngine {
   }
 
   // ==========================================
-  // PURCHASE RECORDING INTENT
+  // PURCHASE RECORDING INTENT (WITH CLARIFICATION)
   // ==========================================
 
   private checkPurchaseIntent(textLower: string, rawText: string): ProcessedResponse | null {
     const isPurchase =
       textLower.includes('purchased') ||
       textLower.includes('bought') ||
+      textLower.includes('purchase') ||
       rawText.includes('కొన్నాను') ||
       rawText.includes('కొనుగోలు') ||
       rawText.includes('ఖరీదు') ||
@@ -713,64 +1174,100 @@ export class ConversationEngine {
 
     if (!isPurchase) return null;
 
-    // Detect if details are missing: "I purchased seeds today"
-    const hasQuantity = textLower.match(/(\d+(\.\d+)?)\s*(kg|kilogram|kilograms|bags|బస్తా|కేజీ|కిలో|किलो|बोरी)/i);
-    const hasPrice = textLower.match(/(\d+)\s*(rupees|rs|inr|రూపాయలు|రూ|रुपये|रु)/i) || textLower.match(/₹\s*(\d+)/);
+    this.detectCrop(textLower);
+    const crop = this.ctxManager.resolveCropReference(textLower) || 'Chilli';
 
-    if (!hasQuantity && !hasPrice) {
-      this.pendingPurchaseSlot = { item: 'seeds' };
+    const hasQuantity = textLower.match(/(\d+(\.\d+)?)\s*(kg|kilogram|kilograms|litres|litre|liters|liter|bags|bag|బస్తా|బస్తాలు|కేజీ|కిలో|లీటర్|किलो|बोरी|लीटर)/i);
+    const explicitPrice = extractCostRupees(textLower, rawText);
+
+    const product = extractInputProduct(textLower, rawText);
+    const isGenericFertilizer =
+      !product &&
+      (textLower.includes('fertilizer') || rawText.includes('ఎరువు') || rawText.includes('खाद'));
+
+    // Section 7 flow: "I bought 20 kg of fertilizer." (quantity known, product is generic 'fertilizer', price unknown)
+    if (hasQuantity && isGenericFertilizer && explicitPrice === null && !textLower.includes('bag')) {
+      const qty = parseFloat(hasQuantity[1]);
+      const unit = isLitreUnit(hasQuantity[3] || '', rawText) ? 'litres' : 'kg';
+      this.ctxManager.pendingQuestion = {
+        type: 'purchase_item',
+        data: { qty, unit, category: 'fertilizer' }
+      };
       const responseText = this.getLocalizedText({
-        en: 'Which crop are these seeds for, and what quantity did you purchase?',
-        te: 'ఇవి ఏ పంట విత్తనాలు మరియు ఎంత పరిమాణం కొనుగోలు చేశారు?',
-        hi: 'ये किस फसल के बीज हैं और आपने कितनी मात्रा खरीदी?'
+        en: 'Which fertilizer did you purchase?',
+        te: 'మీరు ఏ ఎరువు కొనుగోలు చేశారు?',
+        hi: 'आपने कौन सा खाद खरीदा?'
       });
       this.addAssistantTurn(responseText);
       return { responseText, isDiagnosticComplete: false, intent: 'purchase_record' };
     }
 
-    // Extract quantity and price
-    const qty = hasQuantity ? parseFloat(hasQuantity[1]) : 5.0;
-    const unit = hasQuantity && hasQuantity[3]?.toLowerCase().includes('bag') ? 'bags' : 'kg';
-    let price = 2500;
-    if (hasPrice) {
-      price = parseInt(hasPrice[1], 10);
-    } else {
-      const numMatches = textLower.match(/\b\d{3,6}\b/);
-      if (numMatches) price = parseInt(numMatches[0], 10);
+    // Missing both quantity and price ("I purchased seeds today")
+    if (!hasQuantity && explicitPrice === null) {
+      this.pendingPurchaseSlot = { item: product?.itemName || 'seeds' };
+      const responseText = this.getLocalizedText({
+        en: 'Which crop and quantity did you purchase, and what was the total cost?',
+        te: 'ఏ పంట కోసం ఎంత పరిమాణం కొనుగోలు చేశారు మరియు ధర ఎంత అయ్యింది?',
+        hi: 'आपने किस फसल के लिए कितनी मात्रा खरीदी और कुल कीमत क्या थी?'
+      });
+      this.addAssistantTurn(responseText);
+      return { responseText, isDiagnosticComplete: false, intent: 'purchase_record' };
     }
 
-    this.detectCrop(textLower);
-    const crop = this.context.activeCrop || 'Chilli';
-    const isFertilizer = textLower.includes('fertilizer') || textLower.includes('dap') || textLower.includes('urea') || rawText.includes('ఎరువు') || rawText.includes('యూరియా') || rawText.includes('खाद');
-    const isUrea = textLower.includes('urea') || rawText.includes('యూరియా') || rawText.includes('यूरिया');
-    const isDap = textLower.includes('dap') || rawText.includes('డిఎపి') || rawText.includes('डीएपी');
-    const category = isFertilizer ? 'fertilizer' : 'seeds';
-    const itemName = isUrea ? 'Urea' : isDap ? 'DAP' : isFertilizer ? 'Fertilizer' : `${crop} Seeds`;
+    const qty = hasQuantity ? parseFloat(hasQuantity[1]) : 5.0;
+    const rawUnit = hasQuantity?.[3]?.toLowerCase() || '';
+    const unit =
+      rawUnit.includes('bag') || rawText.includes('బస్తా') || rawText.includes('బోరి') || rawText.includes('बोरी')
+        ? 'bags'
+        : isLitreUnit(rawUnit, rawText)
+        ? 'litres'
+        : 'kg';
 
-    // Ambiguous bag-based transaction or high-volume purchase: Hold for voice confirmation
-    if (unit === 'bags' || textLower.includes('bag') || rawText.includes('బస్తా') || rawText.includes('బోరి') || rawText.includes('बोरी')) {
+    const category: InputCategory = product
+      ? product.category
+      : isGenericFertilizer
+      ? 'fertilizer'
+      : textLower.includes('pesticide') || rawText.includes('పురుగు మందు') || rawText.includes('कीटनाशक')
+      ? 'pesticide'
+      : 'seeds';
+
+    const itemName = product
+      ? product.itemName
+      : category === 'fertilizer'
+      ? 'Fertilizer'
+      : category === 'pesticide'
+      ? 'Pesticide'
+      : `${crop} Seeds`;
+
+    // Ambiguous bags -> hold for confirmation
+    if (unit === 'bags') {
+      const isUrea = itemName.toLowerCase().includes('urea');
+      const isDap = itemName.toLowerCase().includes('dap');
       const bagWeight = isUrea ? 45 : 50;
       const totalKg = +(qty * bagWeight).toFixed(1);
-      const totalCost = hasPrice ? price : (isUrea ? qty * 300 : isDap ? qty * 1350 : qty * 300);
+      const totalCost = explicitPrice !== null ? explicitPrice : isUrea ? qty * 300 : isDap ? qty * 1350 : qty * 300;
+      const purItemName = isUrea ? 'Urea' : isDap ? 'DAP' : itemName;
 
       this.pendingConfirmation = {
         type: 'purchase',
         data: {
           id: 'pur-' + Date.now(),
+          idempotencyKey: generateUUID(),
           date: new Date().toISOString().split('T')[0],
           timestamp: Date.now(),
           crop,
-          itemName,
-          category,
+          fieldId: this.ctxManager.activeField?.id,
+          itemName: purItemName,
+          category: 'fertilizer',
           quantity: totalKg,
           unit: 'kg',
           price: +(totalCost / totalKg).toFixed(2),
           totalCost
         },
         description: {
-          en: `${qty} bags of ${itemName} (${totalKg} kg) for ₹${totalCost}. Please confirm if this is correct.`,
-          te: `${itemName} ${qty} బస్తాలు (${totalKg} కిలోలు) ₹${totalCost} కు నమోదు చేయమంటారా? అవును లేదా కాదు అని చెప్పండి.`,
-          hi: `${itemName} ${qty} बोरी (${totalKg} किलो) ₹${totalCost} में दर्ज करें? कृपया हाँ या नहीं कहें।`
+          en: `${qty} bags of ${purItemName} (${totalKg} kg) for ₹${totalCost}. Please confirm if this is correct.`,
+          te: `${purItemName} ${qty} బస్తాలు (${totalKg} కిలోలు) ₹${totalCost} కు నమోదు చేయమంటారా? అవును లేదా కాదు అని చెప్పండి.`,
+          hi: `${purItemName} ${qty} बोरी (${totalKg} किलो) ₹${totalCost} में दर्ज करें? कृपया हाँ या नहीं कहें।`
         }
       };
 
@@ -779,50 +1276,77 @@ export class ConversationEngine {
       return { responseText, isDiagnosticComplete: false, intent: 'transaction_confirm' };
     }
 
+    // Specific product + quantity provided in utterance, ask cost if missing
+    if (explicitPrice === null) {
+      this.ctxManager.pendingQuestion = {
+        type: 'purchase_cost',
+        data: { itemName, category, qty, unit }
+      };
+      const responseText = this.getLocalizedText({
+        en: `What was the total cost for ${qty} ${unit} of ${itemName}?`,
+        te: `${qty} ${unit} ${itemName} కు మొత్తం ఎంత ఖర్చు అయ్యింది?`,
+        hi: `${qty} ${unit} ${itemName} की कुल कीमत कितनी थी?`
+      });
+      this.addAssistantTurn(responseText);
+      return { responseText, isDiagnosticComplete: false, intent: 'purchase_record' };
+    }
+
+    // Complete unambiguous purchase -> execute atomically
+    return this.executePurchaseRecord(crop, itemName, category, qty, unit, explicitPrice);
+  }
+
+  private executePurchaseRecord(
+    crop: string,
+    itemName: string,
+    category: InputCategory,
+    qty: number,
+    unit: string,
+    price: number
+  ): ProcessedResponse {
     const purchase: FarmPurchase = {
       id: 'pur-' + Date.now(),
+      idempotencyKey: generateUUID(),
       date: new Date().toISOString().split('T')[0],
       timestamp: Date.now(),
       crop,
+      fieldId: this.ctxManager.activeField?.id,
       itemName,
       category,
       quantity: qty,
       unit,
-      price: price / qty,
+      price: +(price / Math.max(1, qty)).toFixed(2),
       totalCost: price
     };
 
-    // Update internal state
     this.purchases.push(purchase);
-    const invId = itemName.toLowerCase();
-    const existing = this.inventory.get(invId);
-    if (existing) {
-      existing.purchasedQuantity += qty;
-      existing.recordedStock += qty;
-      existing.lastUpdated = Date.now();
-    } else {
-      this.inventory.set(invId, {
-        id: `inv-${Date.now()}`,
-        itemName,
-        category,
-        unit,
-        purchasedQuantity: qty,
-        usedQuantity: 0,
-        recordedStock: qty,
-        lastUpdated: Date.now()
-      });
-    }
+    const invKey = itemName.toLowerCase();
+    const existing = this.inventory.get(invKey);
+    const tx: InventoryTransaction = {
+      id: `tx-pur-${purchase.id}`,
+      date: purchase.date,
+      timestamp: purchase.timestamp,
+      itemName,
+      category,
+      transactionType: 'purchase',
+      quantity: qty,
+      unit,
+      cost: price,
+      refId: purchase.id
+    };
+    const updatedInv = inventoryService.applyTransaction(existing, tx);
+    this.inventory.set(invKey, updatedInv);
 
-    this.lastRecordedAction = { type: 'purchase', id: purchase.id, originalQuantity: qty };
+    this.ctxManager.lastOperation = { type: 'purchase', id: purchase.id, originalQuantity: qty };
+    this.ctxManager.lastTopicItem = itemName;
 
-    // Persist atomically to IndexedDB
     indexedDbService.recordPurchase(purchase).catch(() => {});
 
-    const itemLabel = isFertilizer ? (isUrea ? 'Urea fertilizer' : 'fertilizer') : `${crop.toLowerCase()} seeds`;
+    const unitWord = unit === 'kg' ? 'kilograms' : unit;
+    const itemDisplay = itemName.toLowerCase().includes('seed') ? `${crop.toLowerCase()} seeds` : itemName;
     const responseText = this.getLocalizedText({
-      en: `I recorded ${qty} kilograms of ${itemLabel} purchased for ₹${price}.`,
-      te: `₹${price} కు కొనుగోలు చేసిన ${qty} కేజీల ${isFertilizer ? 'ఎరువు' : crop + ' విత్తనాలను'} నమోదు చేశాను.`,
-      hi: `₹${price} में खरीदे गए ${qty} किलोग्राम ${isFertilizer ? 'खाद' : crop + ' के बीज'} दर्ज कर लिए गए हैं।`
+      en: `I recorded ${qty} ${unitWord} of ${itemDisplay} purchased for ₹${price}. Your inventory stock now shows ${updatedInv.recordedStock} ${unit}.`,
+      te: `₹${price} కు కొనుగోలు చేసిన ${qty} ${unit} ${itemName} నమోదు చేశాను. ప్రస్తుత నిల్వ: ${updatedInv.recordedStock} ${unit}.`,
+      hi: `₹${price} में खरीदे गए ${qty} ${unit} ${itemName} दर्ज कर लिए गए हैं। अब कुल स्टॉक ${updatedInv.recordedStock} ${unit} है।`
     });
 
     this.addAssistantTurn(responseText);
@@ -834,58 +1358,22 @@ export class ConversationEngine {
     this.detectCrop(textLower);
     const crop = this.context.activeCrop || 'Chilli';
 
-    // Parse quantity (e.g. 5 kg) and price (e.g. 2500)
     let qty = 5;
-    let price = 2500;
-
+    let price = extractCostRupees(textLower, rawText);
     const numMatches = textLower.match(/\d+(\.\d+)?/g);
     if (numMatches && numMatches.length >= 2) {
       qty = parseFloat(numMatches[0]);
-      price = parseInt(numMatches[1], 10);
+      if (price === null) price = parseInt(numMatches[1], 10);
     } else if (numMatches && numMatches.length === 1) {
       qty = parseFloat(numMatches[0]);
     }
+    if (price === null) price = 2500;
 
-    const purchase: FarmPurchase = {
-      id: 'pur-' + Date.now(),
-      date: new Date().toISOString().split('T')[0],
-      timestamp: Date.now(),
-      crop,
-      itemName: `${crop} Seeds`,
-      category: 'seeds',
-      quantity: qty,
-      unit: 'kg',
-      price: price / qty,
-      totalCost: price
-    };
-
-    this.purchases.push(purchase);
-    this.inventory.set(`${crop.toLowerCase()} seeds`, {
-      id: `inv-${Date.now()}`,
-      itemName: `${crop} Seeds`,
-      category: 'seeds',
-      unit: 'kg',
-      purchasedQuantity: qty,
-      usedQuantity: 0,
-      recordedStock: qty,
-      lastUpdated: Date.now()
-    });
-
-    this.lastRecordedAction = { type: 'purchase', id: purchase.id, originalQuantity: qty };
-    indexedDbService.recordPurchase(purchase).catch(() => {});
-
-    const responseText = this.getLocalizedText({
-      en: `I recorded ${qty} kilograms of ${crop.toLowerCase()} seeds purchased for ₹${price}.`,
-      te: `₹${price} కు కొనుగోలు చేసిన ${qty} కేజీల ${crop} విత్తనాలను నమోదు చేశాను.`,
-      hi: `₹${price} में खरीदे गए ${qty} किलोग्राम ${crop} के बीज दर्ज कर लिए गए हैं।`
-    });
-
-    this.addAssistantTurn(responseText);
-    return { responseText, isDiagnosticComplete: true, intent: 'purchase_record' };
+    return this.executePurchaseRecord(crop, `${crop} Seeds`, 'seeds', qty, 'kg', price);
   }
 
   // ==========================================
-  // DAILY ACTIVITY DIARY INTENT
+  // DAILY FARM ACTIVITY & USAGE (WITH VALIDATION)
   // ==========================================
 
   private checkActivityIntent(textLower: string, rawText: string): ProcessedResponse | null {
@@ -894,15 +1382,22 @@ export class ConversationEngine {
       textLower.includes('used') ||
       textLower.includes('irrigated') ||
       textLower.includes('sprayed') ||
+      textLower.includes('spray') ||
       textLower.includes('weeding') ||
+      textLower.includes('completed weeding') ||
       textLower.includes('labour') ||
+      textLower.includes('workers') ||
+      textLower.includes('paid') ||
+      textLower.includes('spent') ||
       rawText.includes('వేశాను') ||
       rawText.includes('చల్లాను') ||
+      rawText.includes('వాడాను') ||
       rawText.includes('నీరు పెట్టాను') ||
       rawText.includes('పిచికారీ') ||
       rawText.includes('కలుపు') ||
       rawText.includes('కూలీ') ||
       rawText.includes('डाली') ||
+      rawText.includes('इस्तेमाल') ||
       rawText.includes('सिंचाई') ||
       rawText.includes('छिड़काव') ||
       rawText.includes('निराई') ||
@@ -911,57 +1406,90 @@ export class ConversationEngine {
     if (!isActivity) return null;
 
     this.detectCrop(textLower);
-    const crop = this.context.activeCrop || (this.activePlan ? this.activePlan.crop : 'Chilli');
+    const matchedField = this.ctxManager.resolveFieldReference(textLower);
+    const explicitCropInText = hasExplicitCropMention(textLower);
+    const resolvedCrop = explicitCropInText ? this.context.activeCrop! : matchedField?.currentCrop || this.context.activeCrop || this.ctxManager.activePlan?.crop || null;
 
-    // 1. Fertilizer application: "Today I applied 3 kg of fertilizer"
-    if (
+    // 1. Input Usage (Fertilizer or Pesticide with quantity)
+    const product = extractInputProduct(textLower, rawText);
+    const isFertOrPest =
+      !!product ||
       textLower.includes('fertilizer') ||
-      textLower.includes('urea') ||
-      textLower.includes('dap') ||
+      textLower.includes('pesticide') ||
       rawText.includes('ఎరువు') ||
-      rawText.includes('యూరియా') ||
-      rawText.includes('खाद')
-    ) {
-      let qty = 3.0;
-      const numMatch = textLower.match(/(\d+(\.\d+)?)\s*(kg|kilograms|కిలో|కేజీ|किलो)/i);
-      if (numMatch) qty = parseFloat(numMatch[1]);
+      rawText.includes('మందు') ||
+      rawText.includes('खाद') ||
+      rawText.includes('कीटनाशक');
 
-      const activity: FarmActivity = {
-        id: 'act-' + Date.now(),
-        date: new Date().toISOString().split('T')[0],
-        timestamp: Date.now(),
-        crop,
-        activityType: 'fertilizer_application',
-        productName: 'Fertilizer',
-        quantity: qty,
-        unit: 'kg',
-        notes: 'Applied in field'
-      };
+    const qtyMatch = textLower.match(/(\d+(\.\d+)?)\s*(kg|kilogram|kilograms|litres|litre|liters|liter|ml|g|కిలో|కేజీ|లీటర్|किलो|लीटर)/i);
 
-      this.activities.push(activity);
+    if (isFertOrPest) {
+      if (!qtyMatch) {
+        const activityType =
+          product?.category === 'pesticide' || textLower.includes('spray') || textLower.includes('pesticide')
+            ? 'spraying'
+            : 'fertilizer_application';
+        const prodName = product?.itemName || (activityType === 'spraying' ? 'Pesticide' : 'Fertilizer');
+        const activity: FarmActivity = {
+          id: 'act-' + Date.now(),
+          idempotencyKey: generateUUID(),
+          date: new Date().toISOString().split('T')[0],
+          timestamp: Date.now(),
+          crop: resolvedCrop || 'Chilli',
+          fieldId: matchedField?.id,
+          activityType,
+          productName: prodName,
+          notes: `${prodName} application recorded`
+        };
+        this.activities.push(activity);
+        indexedDbService.recordActivity(activity).catch(() => {});
 
-      // Deduct from in-memory inventory
-      for (const [key, item] of this.inventory.entries()) {
-        if (key.includes('fertilizer') || item.category === 'fertilizer') {
-          item.usedQuantity += qty;
-          item.recordedStock = Math.max(0, item.recordedStock - qty);
-        }
+        const msg =
+          activityType === 'spraying'
+            ? this.getLocalizedText({
+                en: `I recorded the pesticide spray activity for your ${(resolvedCrop || 'crop').toLowerCase()} field. Remember to observe the recommended safety waiting period before harvest.`,
+                te: `మీ ${resolvedCrop || 'పంట'} తోటలో కీటకనాశిని పిచికారీ నమోదు చేశాను. మందు చల్లిన తర్వాత భద్రతా నిరీక్షణ సమయం పాటించండి.`,
+                hi: `आपकी ${resolvedCrop || 'फसल'} में कीटनाशक छिड़काव दर्ज कर लिया गया है। सुरक्षा प्रतीक्षा अवधि का ध्यान रखें।`
+              })
+            : this.getLocalizedText({
+                en: 'Which fertilizer did you apply, and how many kilograms? (Your stock was not deducted until confirmed.)',
+                te: 'మీరు ఏ ఎరువు మరియు ఎన్ని కేజీలు వేశారో చెప్పండి?',
+                hi: 'आपने कौन सी खाद और कितने किलोग्राम डाली?'
+              });
+
+        this.addAssistantTurn(msg);
+        return { responseText: msg, isDiagnosticComplete: activityType === 'spraying', intent: 'activity_record' };
       }
 
-      this.lastRecordedAction = { type: 'activity', id: activity.id, originalQuantity: qty };
-      indexedDbService.recordActivity(activity).catch(() => {});
+      const qty = parseFloat(qtyMatch[1]);
+      const rawUnit = qtyMatch[3]?.toLowerCase() || 'kg';
+      const unit = isLitreUnit(rawUnit, rawText) ? 'litres' : 'kg';
+      const activityType =
+        product?.category === 'pesticide' || textLower.includes('pesticide') || unit === 'litres'
+          ? 'spraying'
+          : 'fertilizer_application';
+      const prodName = product?.itemName || (activityType === 'spraying' ? 'Pesticide' : 'Fertilizer');
 
-      const responseText = this.getLocalizedText({
-        en: `I recorded the application of ${qty} kilograms of fertilizer. Your inventory stock has been updated.`,
-        te: `${qty} కేజీల ఎరువు వేసినట్లు మీ ఫామ్ డైరీలో నమోదు చేశాను. మీ నిల్వలు నవీకరించబడ్డాయి.`,
-        hi: `${qty} किलोग्राम खाद का उपयोग दर्ज कर लिया गया है। आपका स्टॉक अपडेट हो गया है।`
-      });
+      // Section 7 Validation: if multiple fields exist AND crop/field wasn't named in utterance, ask confirmation
+      if (!explicitCropInText && this.ctxManager.fields.length > 1) {
+        const defaultCrop = this.ctxManager.fields[0].currentCrop;
+        this.ctxManager.pendingQuestion = {
+          type: 'usage_field',
+          data: { productName: prodName, qty, unit, activityType, crop: defaultCrop }
+        };
+        const msg = this.getLocalizedText({
+          en: `Was this ${qty} ${unit} of ${prodName} applied to your ${defaultCrop.toLowerCase()} field?`,
+          te: `ఈ ${qty} ${unit} ${prodName} మీ ${defaultCrop} పొలానికి వేశారా?`,
+          hi: `क्या यह ${qty} ${unit} ${prodName} आपकी ${defaultCrop} के खेत में डाला गया था?`
+        });
+        this.addAssistantTurn(msg);
+        return { responseText: msg, isDiagnosticComplete: false, intent: 'activity_record' };
+      }
 
-      this.addAssistantTurn(responseText);
-      return { responseText, isDiagnosticComplete: true, intent: 'activity_record' };
+      return this.executeUsageTransaction(resolvedCrop || 'Chilli', matchedField?.id, prodName, qty, unit, activityType);
     }
 
-    // 2. Irrigation: "I irrigated the field today"
+    // 2. Irrigation Expense or Activity
     if (
       textLower.includes('irrigat') ||
       textLower.includes('water') ||
@@ -970,168 +1498,310 @@ export class ConversationEngine {
       rawText.includes('सिंचाई') ||
       rawText.includes('पानी दिया')
     ) {
+      const cost = extractCostRupees(textLower, rawText) ?? 0;
+      const crop = resolvedCrop || 'Chilli';
       const activity: FarmActivity = {
         id: 'act-' + Date.now(),
+        idempotencyKey: generateUUID(),
         date: new Date().toISOString().split('T')[0],
         timestamp: Date.now(),
         crop,
+        fieldId: matchedField?.id,
         activityType: 'irrigation',
-        notes: 'Scheduled irrigation'
+        cost: cost > 0 ? cost : undefined,
+        notes: cost > 0 ? `Irrigation activity & expense ₹${cost}` : 'Scheduled irrigation'
       };
       this.activities.push(activity);
+      this.ctxManager.lastOperation = { type: 'activity', id: activity.id };
       indexedDbService.recordActivity(activity).catch(() => {});
 
       const responseText = this.getLocalizedText({
-        en: `I recorded irrigation for your ${crop.toLowerCase()} field today. Keeping optimal moisture supports healthy growth.`,
-        te: `ఈరోజు మీ ${crop} తోటకు నీరు పెట్టినట్లు నమోదు చేశాను. సమానమైన తేమ ఉండటం పంట ఎదుగుదలకు సహాయపడుతుంది.`,
-        hi: `आज आपके ${crop} के खेत में सिंचाई दर्ज कर ली गई है। उचित नमी बनाए रखना विकास के लिए सहायक है।`
+        en: cost > 0
+          ? `I recorded ₹${cost} spent on irrigation for your ${crop.toLowerCase()} field today.`
+          : `I recorded irrigation for your ${crop.toLowerCase()} field today. Keeping optimal moisture supports healthy growth.`,
+        te: cost > 0
+          ? `ఈరోజు మీ ${crop} తోటకు నీటి పారుదల ఖర్చు ₹${cost} ను నమోదు చేశాను.`
+          : `ఈరోజు మీ ${crop} తోటకు నీరు పెట్టినట్లు నమోదు చేశాను.`,
+        hi: cost > 0
+          ? `आज आपकी ${crop} की सिंचाई पर ₹${cost} खर्च दर्ज कर लिया गया है।`
+          : `आज आपके ${crop} के खेत में सिंचाई दर्ज कर ली गई है।`
       });
 
       this.addAssistantTurn(responseText);
       return { responseText, isDiagnosticComplete: true, intent: 'activity_record' };
     }
 
-    // 3. Labour: "Spent 1200 on labour" / "I hired 4 labourers for weeding today at 400 rupees each"
+    // 3. Labour & Workers (Checked BEFORE Weeding so "hired 4 labourers for weeding" extracts ₹1600)
     if (
       textLower.includes('labour') ||
       textLower.includes('labor') ||
+      textLower.includes('worker') ||
       rawText.includes('కూలీ') ||
       rawText.includes('మజదూర్') ||
       rawText.includes('मजदूर') ||
       rawText.includes('मजदूरी')
     ) {
-      let cost = 1200;
       let labourCount = 2;
-      const countMatch = textLower.match(/(\d+)\s*(labourers|labourer|laborers|laborer|కూలీలు|కూలీ|మజదూర్|मजदूर)/i);
-      if (countMatch) labourCount = parseInt(countMatch[1], 10);
-      else if (rawText.includes('నలుగురు') || textLower.includes('four') || rawText.includes('चार')) labourCount = 4;
+      const countMatch = textLower.match(/(\d+|one|two|three|four|five|six|eight|ten)\s*(labourers|labourer|laborers|laborer|workers|worker|కూలీలు|కూలీ|మజదూర్|मजदूर)/i);
+      if (countMatch) labourCount = parseNumberWord(countMatch[1]);
+      else if (rawText.includes('నలుగురు')) labourCount = 4;
 
-      const numMatch = textLower.match(/\b\d{3,6}\b/);
-      if (numMatch) {
-        cost = parseInt(numMatch[0], 10);
-      } else if (labourCount) {
-        cost = labourCount * 400;
-      }
+      const explicitCost = extractCostRupees(textLower, rawText);
+      const perWorkerMatch = textLower.match(/(\d+)\s*(?:rupees|rs)?\s*each/);
+      const cost = perWorkerMatch
+        ? parseInt(perWorkerMatch[1], 10) * labourCount
+        : explicitCost !== null
+        ? explicitCost
+        : 0;
 
+      const crop = resolvedCrop || 'Chilli';
       const activity: FarmActivity = {
         id: 'act-' + Date.now(),
+        idempotencyKey: generateUUID(),
         date: new Date().toISOString().split('T')[0],
         timestamp: Date.now(),
         crop,
+        fieldId: matchedField?.id,
         activityType: 'labour',
-        cost,
+        cost: cost > 0 ? cost : undefined,
         labourCount,
-        notes: `Labour expense ₹${cost} (${labourCount} labourers)`
+        notes: cost > 0 ? `Labour expense ₹${cost} (${labourCount} workers)` : `Hired ${labourCount} workers`
       };
       this.activities.push(activity);
       indexedDbService.recordActivity(activity).catch(() => {});
 
       const responseText = this.getLocalizedText({
-        en: `I recorded ₹${cost} spent on farm labour today. Added to your crop expense diary.`,
-        te: `ఈరోజు కూలీల కోసం ఖర్చు చేసిన ₹${cost} ను మీ వ్యవసాయ డైరీలో నమోదు చేశాను.`,
-        hi: `आज मजदूरी पर खर्च किए गए ₹${cost} आपके खेत की डायरी में दर्ज कर लिए गए हैं।`
+        en: cost > 0
+          ? `I recorded ₹${cost} spent on ${labourCount} farm worker(s) today. Added to your crop expense diary.`
+          : `I recorded hiring ${labourCount} worker(s) on your ${crop.toLowerCase()} field today.`,
+        te: cost > 0
+          ? `ఈరోజు ${labourCount} మంది కూలీల కోసం ఖర్చు చేసిన ₹${cost} ను మీ వ్యవసాయ డైరీలో నమోదు చేశాను.`
+          : `ఈరోజు మీ ${crop} పొలంలో ${labourCount} మంది కూలీల పనిని నమోదు చేశాను.`,
+        hi: cost > 0
+          ? `आज ${labourCount} मजदूरों पर खर्च किए गए ₹${cost} आपकी खेत डायरी में दर्ज कर लिए गए हैं।`
+          : `आज आपके ${crop} के खेत में ${labourCount} मजदूरों का कार्य दर्ज कर लिया गया है।`
       });
 
       this.addAssistantTurn(responseText);
       return { responseText, isDiagnosticComplete: true, intent: 'activity_record' };
     }
 
-    // 4. Pesticide application: "I sprayed pesticide today"
-    if (
-      textLower.includes('pesticide') ||
-      textLower.includes('sprayed') ||
-      textLower.includes('spray') ||
-      rawText.includes('పిచికారీ') ||
-      rawText.includes('మందు కొట్టాను') ||
-      rawText.includes('కీటకనాశిని') ||
-      rawText.includes('పురుగు మందు') ||
-      rawText.includes('छिड़काव') ||
-      rawText.includes('कीटनाशक')
-    ) {
+    // 4. Weeding
+    if (textLower.includes('weeding') || rawText.includes('కలుపు') || rawText.includes('निराई')) {
+      const crop = resolvedCrop || 'Chilli';
+      const cost = extractCostRupees(textLower, rawText) ?? 0;
       const activity: FarmActivity = {
         id: 'act-' + Date.now(),
+        idempotencyKey: generateUUID(),
         date: new Date().toISOString().split('T')[0],
         timestamp: Date.now(),
         crop,
-        activityType: 'spraying',
-        productName: 'Pesticide',
-        notes: 'Pesticide spray applied'
+        fieldId: matchedField?.id,
+        activityType: 'weeding',
+        cost: cost > 0 ? cost : undefined,
+        notes: 'Weeding completed'
       };
       this.activities.push(activity);
       indexedDbService.recordActivity(activity).catch(() => {});
 
-      const responseText = this.getLocalizedText({
-        en: `I recorded the pesticide spray activity for your ${crop.toLowerCase()} field. Remember to observe the recommended safety waiting period before harvest.`,
-        te: `ఈరోజు మీ ${crop} తోటలో కీటకనాశిని పిచికారీ చేసినట్లు నమోదు చేశాను. మందు చల్లిన తర్వాత భద్రతా నిరీక్షణ సమయం పాటించండి.`,
-        hi: `आज आपके ${crop} के खेत में कीटनाशक छिड़काव दर्ज कर लिया गया है। सुरक्षा प्रतीक्षा अवधि का ध्यान रखें।`
+      const msg = this.getLocalizedText({
+        en: `I recorded weeding activity for your ${crop.toLowerCase()} field${cost > 0 ? ` with ₹${cost} expense` : ''}.`,
+        te: `మీ ${crop} తోటలో కలుపు తీత పనిని నమోదు చేశాను.`,
+        hi: `आपकी ${crop} फसल में निराई-गुड़ाई का कार्य दर्ज कर लिया गया है।`
       });
-
-      this.addAssistantTurn(responseText);
-      return { responseText, isDiagnosticComplete: true, intent: 'activity_record' };
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: true, intent: 'activity_record' };
     }
 
     return null;
   }
 
+  private executeUsageTransaction(
+    crop: string,
+    fieldId: string | undefined,
+    productName: string,
+    qty: number,
+    unit: string,
+    activityType: 'fertilizer_application' | 'spraying'
+  ): ProcessedResponse {
+    const activity: FarmActivity = {
+      id: 'act-' + Date.now(),
+      idempotencyKey: generateUUID(),
+      date: new Date().toISOString().split('T')[0],
+      timestamp: Date.now(),
+      crop,
+      fieldId,
+      activityType,
+      productName,
+      quantity: qty,
+      unit,
+      notes: `Applied ${qty} ${unit} of ${productName} on ${crop}`
+    };
+    this.activities.push(activity);
+
+    // Update matching inventory item strictly using ledger formula (no expense double counting!)
+    let updatedRemaining = 0;
+    let foundMatch = false;
+    const prodLower = productName.toLowerCase();
+
+    for (const [key, item] of this.inventory.entries()) {
+      if (
+        key === prodLower ||
+        key.includes(prodLower) ||
+        prodLower.includes(key) ||
+        (prodLower.includes('fertilizer') && item.category === 'fertilizer')
+      ) {
+        const tx: InventoryTransaction = {
+          id: `tx-act-${activity.id}`,
+          date: activity.date,
+          timestamp: activity.timestamp,
+          itemName: item.itemName,
+          category: item.category,
+          transactionType: 'usage',
+          quantity: qty,
+          unit: item.unit,
+          refId: activity.id
+        };
+        const updated = inventoryService.applyTransaction(item, tx);
+        this.inventory.set(key, updated);
+        updatedRemaining = updated.recordedStock;
+        foundMatch = true;
+        break;
+      }
+    }
+
+    this.ctxManager.lastOperation = { type: 'activity', id: activity.id, originalQuantity: qty };
+    indexedDbService.recordActivity(activity).catch(() => {});
+
+    const unitLabel = unit === 'kg' ? 'kilograms' : unit;
+    const responseText = foundMatch
+      ? this.getLocalizedText({
+          en: `I recorded the application of ${qty} ${unitLabel} of ${productName.toLowerCase()} on your ${crop.toLowerCase()} field. Your remaining recorded ${productName.toLowerCase()} stock is ${updatedRemaining} ${unitLabel}.`,
+          te: `మీ ${crop} పొలంలో ${qty} ${unit} ${productName} వేసినట్లు నమోదు చేశాను. మిగిలిన రికార్డెడ్ నిల్వ ${updatedRemaining} ${unit}.`,
+          hi: `आपकी ${crop} फसल में ${qty} ${unit} ${productName} का उपयोग दर्ज हो गया है। शेष रिकॉर्ड स्टॉक ${updatedRemaining} ${unit} है।`
+        })
+      : this.getLocalizedText({
+          en: `I recorded the application of ${qty} ${unitLabel} of ${productName.toLowerCase()} on your ${crop.toLowerCase()} field. Your inventory stock has been updated.`,
+          te: `మీ ${crop} పొలంలో ${qty} ${unit} ${productName} వేసినట్లు మీ ఫామ్ డైరీలో నమోదు చేశాను. మీ నిల్వలు నవీకరించబడ్డాయి.`,
+          hi: `आपकी ${crop} फसल में ${qty} ${unit} ${productName} का उपयोग दर्ज कर लिया गया है।`
+        });
+
+    this.addAssistantTurn(responseText);
+    return { responseText, isDiagnosticComplete: true, intent: 'activity_record' };
+  }
+
   // ==========================================
-  // INVENTORY QUERY INTENT
+  // INVENTORY, EXPENSE & PROFIT/LOSS QUERIES (ZERO FAKE NUMBERS)
   // ==========================================
 
   private checkInventoryQueryIntent(textLower: string, rawText: string): ProcessedResponse | null {
+    const isLowStockQuery =
+      textLower.includes('running low') ||
+      textLower.includes('low stock') ||
+      rawText.includes('తక్కువగా ఉంది') ||
+      rawText.includes('कम है');
+
+    if (isLowStockQuery) {
+      const lowItems = Array.from(this.inventory.values()).filter((i) => inventoryService.isLowStock(i));
+      const msg =
+        lowItems.length > 0
+          ? this.getLocalizedText({
+              en: `Items currently running low in your inventory: ${lowItems.map((i) => `${i.itemName} (${i.recordedStock} ${i.unit})`).join(', ')}.`,
+              te: `ప్రస్తుతం నిల్వ తక్కువగా ఉన్నవి: ${lowItems.map((i) => `${i.itemName} (${i.recordedStock} ${i.unit})`).join(', ')}.`,
+              hi: `इन्वेंट्री में कम स्टॉक वाले आइटम: ${lowItems.map((i) => `${i.itemName} (${i.recordedStock} ${i.unit})`).join(', ')}।`
+            })
+          : this.getLocalizedText({
+              en: this.inventory.size === 0
+                ? 'You have not recorded any input inventory yet.'
+                : 'None of your recorded inventory items are running low right now.',
+              te: 'ప్రస్తుతం మీ నిల్వలలో ఏవీ తక్కువగా లేవు.',
+              hi: 'वर्तमान में आपके स्टॉक में कोई भी आइटम कम नहीं है।'
+            });
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: true, intent: 'inventory_query' };
+    }
+
     const isInventoryQuery =
       textLower.includes('remaining') ||
       textLower.includes('how much fertilizer') ||
+      textLower.includes('how much urea') ||
+      textLower.includes('how much dap') ||
       textLower.includes('seeds left') ||
       textLower.includes('stock') ||
-      textLower.includes('available') ||
       rawText.includes('ఎరువు ఎంత మిగిలి ఉంది') ||
       rawText.includes('ఎంత మిగిలి ఉంది') ||
       rawText.includes('ఎంత ఉంది') ||
       rawText.includes('నిల్వ') ||
       rawText.includes('कितनी खाद बची है') ||
-      rawText.includes('कितना स्टॉक');
+      rawText.includes('कितना स्टॉक') ||
+      rawText.includes('बचा है');
 
     if (!isInventoryQuery) return null;
 
-    // Calculate fertilizer stock
-    let totalPurchasedFert = 20.0;
-    let totalUsedFert = 8.0;
-
-    // Check actual in-memory items
-    for (const [key, item] of this.inventory.entries()) {
-      if (key.includes('fertilizer') || item.category === 'fertilizer') {
-        totalPurchasedFert = item.purchasedQuantity || totalPurchasedFert;
-        totalUsedFert = item.usedQuantity || totalUsedFert;
-      }
+    // Topic switching prompt check: "I want to check my fertilizer stock." without active crop
+    if (
+      (textLower.includes('check my fertilizer stock') || textLower.includes('check stock')) &&
+      !this.context.activeCrop &&
+      this.inventory.size === 0
+    ) {
+      this.ctxManager.pendingQuestion = { type: 'inventory_scope' };
+      const msg = this.getLocalizedText({
+        en: 'Sure. Which crop or farm should I check?',
+        te: 'తప్పకుండా. ఏ పంట లేదా పొలం యొక్క నిల్వను తనిఖీ చేయాలి?',
+        hi: 'ज़रूर। मुझे किस फसल या खेत का स्टॉक जांचना चाहिए?'
+      });
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: false, intent: 'inventory_query' };
     }
 
-    // Also sum up from purchases & activities
-    const fertPurchases = this.purchases
-      .filter((p) => p.category === 'fertilizer' || p.itemName.toLowerCase().includes('fertilizer'))
-      .reduce((s, p) => s + p.quantity, 0);
+    return this.buildInventoryReportResponse(textLower, rawText);
+  }
 
-    const fertUsed = this.activities
+  private buildInventoryReportResponse(textLower: string, rawText: string): ProcessedResponse {
+    const prod = extractInputProduct(textLower, rawText);
+    if (prod) {
+      const stock = this.getInventoryItemStock(prod.itemName);
+      const usedQty = this.activities
+        .filter((a) => a.productName?.toLowerCase().includes(prod.itemName.toLowerCase()) && a.quantity)
+        .reduce((s, a) => s + (a.quantity || 0), 0);
+
+      const msg = this.getLocalizedText({
+        en: `According to your recorded ledger, you have used ${usedQty} ${stock.unit} of ${prod.itemName} and have ${stock.recordedStock} ${stock.unit} remaining in stock.`,
+        te: `మీ రికార్డుల ప్రకారం, ${prod.itemName} వాడకం ${usedQty} ${stock.unit} కాగా, నిల్వలో ${stock.recordedStock} ${stock.unit} మిగిలి ఉంది.`,
+        hi: `आपके रिकॉर्ड के अनुसार, ${prod.itemName} का उपयोग ${usedQty} ${stock.unit} है और ${stock.recordedStock} ${stock.unit} स्टॉक में बचा है।`
+      });
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: true, intent: 'inventory_query' };
+    }
+
+    const totalPurchasedFert = Array.from(this.inventory.values())
+      .filter((i) => i.category === 'fertilizer')
+      .reduce((s, i) => s + (i.purchasedQuantity || 0) + (i.openingStock || 0), 0);
+
+    const totalUsedFert = this.activities
       .filter((a) => a.activityType === 'fertilizer_application' && a.quantity)
       .reduce((s, a) => s + (a.quantity || 0), 0);
 
-    if (fertPurchases > 0) totalPurchasedFert = fertPurchases;
-    if (fertUsed > 0) totalUsedFert = fertUsed;
+    const remaining = Array.from(this.inventory.values())
+      .filter((i) => i.category === 'fertilizer')
+      .reduce((s, i) => s + inventoryService.calculateClosingStock(i), 0);
 
-    const remaining = Math.max(0, +(totalPurchasedFert - totalUsedFert).toFixed(1));
-
-    const responseText = this.getLocalizedText({
-      en: `According to your recorded activities, you have used ${totalUsedFert} kilograms of fertilizer. Your inventory records show ${remaining} kilograms remaining.`,
-      te: `మీ రికార్డుల ప్రకారం, మీరు ${totalUsedFert} కేజీల ఎరువును ఉపయోగించారు. మీ ఇన్వెంటరీలో మిగిలిన రికార్డెడ్ నిల్వ ${remaining} కేజీలు ఉంది.`,
-      hi: `आपके दर्ज रिकॉर्ड के अनुसार, आपने ${totalUsedFert} किलोग्राम खाद का उपयोग किया है। आपके पास दर्ज शेष स्टॉक ${remaining} किलोग्राम है।`
-    });
+    const responseText =
+      totalPurchasedFert === 0 && totalUsedFert === 0
+        ? this.getLocalizedText({
+            en: 'You have 0 kilograms of fertilizer remaining. No fertilizer purchases or applications have been recorded yet.',
+            te: 'మీ ఇన్వెంటరీలో ఎరువు నిల్వ 0 కేజీలు ఉంది. ఇంకా ఎరువుల కొనుగోలు లేదా వాడకం నమోదు కాలేదు.',
+            hi: 'आपकी इन्वेंट्री में खाद का स्टॉक 0 किलोग्राम है। अभी तक कोई खरीद या उपयोग दर्ज नहीं किया गया है।'
+          })
+        : this.getLocalizedText({
+            en: `According to your recorded activities, you have used ${totalUsedFert} kilograms of fertilizer. Your inventory records show ${remaining} kilograms remaining.`,
+            te: `మీ రికార్డుల ప్రకారం, మీరు ${totalUsedFert} కేజీల ఎరువును ఉపయోగించారు. మీ ఇన్వెంటరీలో మిగిలిన రికార్డెడ్ నిల్వ ${remaining} కేజీలు ఉంది.`,
+            hi: `आपके दर्ज रिकॉर्ड के अनुसार, आपने ${totalUsedFert} किलोग्राम खाद का उपयोग किया है। आपके पास दर्ज शेष स्टॉक ${remaining} किलोग्राम है।`
+          });
 
     this.addAssistantTurn(responseText);
     return { responseText, isDiagnosticComplete: true, intent: 'inventory_query' };
   }
-
-  // ==========================================
-  // EXPENSE QUERY INTENT
-  // ==========================================
 
   private checkExpenseQueryIntent(textLower: string, rawText: string): ProcessedResponse | null {
     const isExpenseQuery =
@@ -1148,12 +1818,7 @@ export class ConversationEngine {
 
     if (!isExpenseQuery) return null;
 
-    let total = this.purchases.reduce((s, p) => s + p.totalCost, 0) +
-      this.activities.reduce((s, a) => s + (a.cost || 0), 0);
-
-    if (total === 0) {
-      total = 4500; // Default simulated realistic benchmark if nothing logged yet
-    }
+    const total = this.getTotalExpenses();
 
     const responseText = this.getLocalizedText({
       en: `You have recorded an expenditure of ₹${total} so far on your farm.`,
@@ -1165,8 +1830,36 @@ export class ConversationEngine {
     return { responseText, isDiagnosticComplete: true, intent: 'expense_query' };
   }
 
+  private checkProfitLossIntent(textLower: string, rawText: string): ProcessedResponse | null {
+    const isPnL =
+      textLower.includes('profit') ||
+      textLower.includes('loss') ||
+      textLower.includes('how much did i earn') ||
+      rawText.includes('లాభం') ||
+      rawText.includes('నష్టం') ||
+      rawText.includes('మునాఫా') ||
+      rawText.includes('मुनाफा') ||
+      rawText.includes('लाभ') ||
+      rawText.includes('नुकसान');
+
+    if (!isPnL) return null;
+
+    const rev = this.getTotalRevenue();
+    const exp = this.getTotalExpenses();
+    const net = rev - exp;
+    const statusWord = net >= 0 ? 'net profit' : 'net deficit';
+
+    const msg = this.getLocalizedText({
+      en: `Your recorded farm finances show ₹${rev} in sales revenue and ₹${exp} in total expenses, resulting in a ${statusWord} of ₹${Math.abs(net)}.`,
+      te: `మీ రికార్డుల ప్రకారం మొత్తం అమ్మకాల ఆదాయం ₹${rev}, ఖర్చు ₹${exp}. నికర ${net >= 0 ? 'లాభం' : 'వ్యత్యాసం'}: ₹${Math.abs(net)}.`,
+      hi: `आपके रिकॉर्ड के अनुसार कुल बिक्री आय ₹${rev} और कुल खर्च ₹${exp} है। शुद्ध ${net >= 0 ? 'मुनाफा' : 'घाटा'}: ₹${Math.abs(net)}।`
+    });
+    this.addAssistantTurn(msg);
+    return { responseText: msg, isDiagnosticComplete: true, intent: 'profit_loss_query' };
+  }
+
   // ==========================================
-  // PLAN EVALUATION & NEXT STEPS INTENT
+  // PLAN EVALUATION, NEXT STEPS & SUMMARY
   // ==========================================
 
   private checkPlanEvaluationIntent(textLower: string, rawText: string): ProcessedResponse | null {
@@ -1178,20 +1871,28 @@ export class ConversationEngine {
       textLower.includes('crop progress') ||
       rawText.includes('సాగు ప్రణాళిక ప్రకారం') ||
       rawText.includes('పంట పురోగతి') ||
-      rawText.includes('ఫసల్ యోజన') ||
       rawText.includes('फसल योजना के अनुसार') ||
       rawText.includes('फसल की प्रगति');
 
     if (!isEvalQuery) return null;
 
-    let totalSpent = this.purchases.reduce((s, p) => s + p.totalCost, 0) +
-      this.activities.reduce((s, a) => s + (a.cost || 0), 0);
-    if (totalSpent === 0) totalSpent = 4500;
+    const totalSpent = this.getTotalExpenses();
+    if (this.ctxManager.activePlan) {
+      const ev = farmEvaluationService.evaluate(
+        this.ctxManager.activePlan,
+        this.purchases,
+        this.activities,
+        Array.from(this.inventory.values())
+      );
+      const responseText = this.getLocalizedText(ev.summaryMessage);
+      this.addAssistantTurn(responseText);
+      return { responseText, isDiagnosticComplete: true, intent: 'plan_evaluation' };
+    }
 
     const responseText = this.getLocalizedText({
-      en: `Your recorded planting activity is complete. Two planned activities still need confirmation. You have also recorded expenditure of ₹${totalSpent} so far.`,
-      te: `మీ రికార్డుల ప్రకారం నాట్ల పని పూర్తయింది. ఇంకా రెండు ప్రణాళికాబద్ధమైన పనులకు నిర్ధారణ కావాల్సి ఉంది. ఇప్పటివరకు మొత్తం ₹${totalSpent} ఖర్చు నమోదయింది.`,
-      hi: `आपकी दर्ज बुवाई की गतिविधि पूर्ण है। दो नियोजित कार्यों की पुष्टि अभी बाकी है। आपने अब तक ₹${totalSpent} का खर्च भी दर्ज किया है।`
+      en: `You have logged ${this.activities.length} activity(ies) and ₹${totalSpent} in expenses. Register a crop plan to compare planned versus actual progress.`,
+      te: `మీరు ${this.activities.length} పనులు మరియు ₹${totalSpent} ఖర్చు నమోదు చేశారు. సాగు ప్రణాళికతో పోల్చడానికి పంట పేరు చెప్పండి.`,
+      hi: `आपने ${this.activities.length} कार्य और ₹${totalSpent} खर्च दर्ज किए हैं। योजना से तुलना के लिए फसल का नाम बताएं।`
     });
 
     this.addAssistantTurn(responseText);
@@ -1219,8 +1920,17 @@ export class ConversationEngine {
 
     if (!isNextQuery) return null;
 
-    const crop = this.context.activeCrop || (this.activePlan ? this.activePlan.crop : 'Chilli');
+    if (this.ctxManager.activePlan) {
+      const stepText = farmEvaluationService.getNextSteps(
+        this.ctxManager.activePlan,
+        this.activities,
+        this.currentLanguage
+      );
+      this.addAssistantTurn(stepText);
+      return { responseText: stepText, isDiagnosticComplete: true, intent: 'next_steps_query' };
+    }
 
+    const crop = this.context.activeCrop || 'Chilli';
     const responseText = this.getLocalizedText({
       en: `Your ${crop.toLowerCase()} crop is in the vegetative stage. Your next key tasks are: 1. Apply first top dressing of Urea at 30 days. 2. Carry out light weeding. 3. Monitor leaf undersides for thrips and sucking pests.`,
       te: `మీ ${crop} పంట ప్రస్తుతం శాకీయ ఎదుగుదల దశలో ఉంది. తదుపరి ముఖ్యమైన పనులు: 1. నాటిన 30 రోజులకు మొదటి దఫా యూరియా వేయండి. 2. కలుపు తీత పూర్తి చేయండి. 3. ఆకుల అడుగున తామర పురుగులను గమనించండి.`,
@@ -1238,20 +1948,33 @@ export class ConversationEngine {
       textLower.includes('dashboard') ||
       rawText.includes('పొలం వివరాలు') ||
       rawText.includes('ఫామ్ రిపోర్ట్') ||
-      rawText.includes('ఖేత్ కి రిపోర్ట్') ||
       rawText.includes('खेत की रिपोर्ट') ||
       rawText.includes('फार्म समरी');
 
     if (!isSummary) return null;
 
-    const acres = this.activeFarm ? this.activeFarm.totalArea : 2;
-    const district = this.context.district || 'Guntur';
-    const crop = this.context.activeCrop || 'Chilli';
+    const farm = this.ctxManager.activeFarm;
+    if (!farm && this.purchases.length === 0 && this.activities.length === 0) {
+      const emptyMsg = this.getLocalizedText({
+        en: 'You have not registered a farm or logged any purchases yet. Tell me your land size and crop to get started.',
+        te: 'మీరు ఇంకా పొలం వివరాలు లేదా కొనుగోళ్లను నమోదు చేయలేదు. మీ భూమి విస్తీర్ణం మరియు పంట గురించి చెప్పండి.',
+        hi: 'आपने अभी तक खेत या कोई खरीद दर्ज नहीं की है। शुरू करने के लिए अपनी जमीन और फसल बताएं।'
+      });
+      this.addAssistantTurn(emptyMsg);
+      return { responseText: emptyMsg, isDiagnosticComplete: true, intent: 'farm_summary_query' };
+    }
+
+    const acres = farm ? farm.totalArea : 0;
+    const district = farm?.district || this.context.district;
+    const crop = this.context.activeCrop || 'not set';
+    const totalExp = this.getTotalExpenses();
+    const totalRev = this.getTotalRevenue();
+    const fertStock = this.getInventoryItemStock('fertilizer').recordedStock;
 
     const responseText = this.getLocalizedText({
-      en: `Here is your farm summary: You have ${acres} acres in ${district} with ${crop} under cultivation. Total recorded expenses are ₹4,500, and your recorded remaining fertilizer stock is 12 kilograms.`,
-      te: `మీ పొలం సారాంశం: ${district} జిల్లాలో మీ వద్ద ${acres} ఎకరాల పొలం ఉంది, అందులో ${crop} సాగులో ఉంది. మొత్తం రికార్డెడ్ ఖర్చు ₹4,500, నిల్వలో 12 కేజీల ఎరువు అందుబాటులో ఉంది.`,
-      hi: `आपके खेत की रिपोर्ट: ${district} जिले में आपके पास ${acres} एकड़ जमीन है, जिसमें ${crop} की खेती चल रही है। कुल दर्ज खर्च ₹4,500 और शेष खाद 12 किलोग्राम है।`
+      en: `Farm summary: ${acres} acres in ${district}, active crop: ${crop}. Recorded expenses: ₹${totalExp}, sales revenue: ₹${totalRev}, recorded fertilizer stock: ${fertStock} kilograms.`,
+      te: `మీ పొలం సారాంశం: ${district} లో ${acres} ఎకరాలు, పంట: ${crop}. మొత్తం ఖర్చు: ₹${totalExp}, ఆదాయం: ₹${totalRev}, ఎరువు నిల్వ: ${fertStock} కేజీలు.`,
+      hi: `खेत की रिपोर्ट: ${district} में ${acres} एकड़, फसल: ${crop}। कुल दर्ज खर्च: ₹${totalExp}, बिक्री आय: ₹${totalRev}, शेष खाद स्टॉक: ${fertStock} किलोग्राम।`
     });
 
     this.addAssistantTurn(responseText);
@@ -1259,11 +1982,10 @@ export class ConversationEngine {
   }
 
   // ==========================================
-  // SPOKEN CORRECTIONS ("No, I said 3 kg, not 5")
+  // SPOKEN CORRECTIONS & REVERSALS
   // ==========================================
 
   private checkSpokenCorrection(textLower: string, rawText: string): ProcessedResponse | null {
-    // 1. Cancel previous entry: "Cancel that entry", "దాన్ని రద్దు చేయి", "उसे रद्द करो"
     const isCancelRequest =
       textLower.includes('cancel that entry') ||
       textLower.includes('cancel that') ||
@@ -1274,29 +1996,34 @@ export class ConversationEngine {
       rawText.includes('रद्द करो');
 
     if (isCancelRequest) {
-      if (this.lastRecordedAction) {
-        if (this.lastRecordedAction.type === 'purchase') {
-          const idx = this.purchases.findIndex((p) => p.id === this.lastRecordedAction!.id);
+      if (this.ctxManager.lastOperation) {
+        const lastOp = this.ctxManager.lastOperation;
+        if (lastOp.type === 'purchase') {
+          const idx = this.purchases.findIndex((p) => p.id === lastOp.id);
           if (idx !== -1) {
             const removed = this.purchases.splice(idx, 1)[0];
             for (const item of this.inventory.values()) {
-              item.purchasedQuantity = Math.max(0, item.purchasedQuantity - removed.quantity);
-              item.recordedStock = Math.max(0, item.recordedStock - removed.quantity);
+              if (item.itemName.toLowerCase() === removed.itemName.toLowerCase()) {
+                item.purchasedQuantity = Math.max(0, item.purchasedQuantity - removed.quantity);
+                item.recordedStock = inventoryService.calculateClosingStock(item);
+              }
             }
+            indexedDbService.deletePurchase(removed.id).catch(() => {});
           }
-        } else if (this.lastRecordedAction.type === 'activity') {
-          const idx = this.activities.findIndex((a) => a.id === this.lastRecordedAction!.id);
+        } else if (lastOp.type === 'activity') {
+          const idx = this.activities.findIndex((a) => a.id === lastOp.id);
           if (idx !== -1) {
             const removed = this.activities.splice(idx, 1)[0];
             if (removed.quantity) {
               for (const item of this.inventory.values()) {
                 item.usedQuantity = Math.max(0, item.usedQuantity - removed.quantity);
-                item.recordedStock = item.recordedStock + removed.quantity;
+                item.recordedStock = inventoryService.calculateClosingStock(item);
               }
             }
+            indexedDbService.deleteActivity(removed.id).catch(() => {});
           }
         }
-        this.lastRecordedAction = null;
+        this.ctxManager.lastOperation = null;
       }
 
       const responseText = this.getLocalizedText({
@@ -1304,23 +2031,34 @@ export class ConversationEngine {
         te: 'చివరి నమోదు రద్దు చేయబడింది మరియు మీ నిల్వలు పునరుద్ధరించబడ్డాయి.',
         hi: 'पिछली एंट्री रद्द कर दी गई है और आपका स्टॉक पुनर्स्थापित कर दिया गया है।'
       });
-
       this.addAssistantTurn(responseText);
       return { responseText, isDiagnosticComplete: true, intent: 'farm_record_correction' };
     }
 
-    // 2. Direct stock correction: "I actually have only 2 kg remaining"
     const isStockOverride =
       (textLower.includes('only') || textLower.includes('actually have') || rawText.includes('మాత్రమే') || rawText.includes('కేవలం') || rawText.includes('केवल')) &&
-      (textLower.includes('remaining') || textLower.includes('left') || textLower.includes('have') || rawText.includes('ఉంది') || rawText.includes('బచా') || rawText.includes('बचा है'));
+      (textLower.includes('remaining') || textLower.includes('left') || textLower.includes('have') || rawText.includes('ఉంది') || rawText.includes('बचा है'));
 
     if (isStockOverride) {
       const match = textLower.match(/(\d+(\.\d+)?)\s*(kg|kilograms|కిలో|కేజీ|किलो)/i) || textLower.match(/\b(\d+)\b/);
       const newStock = match ? parseFloat(match[1]) : 2.0;
 
-      for (const item of this.inventory.values()) {
+      for (const [key, item] of this.inventory.entries()) {
         if (item.category === 'fertilizer' || item.itemName.toLowerCase().includes('fertilizer') || item.itemName.toLowerCase().includes('urea')) {
-          item.recordedStock = newStock;
+          const adjTx: InventoryTransaction = {
+            id: `tx-adj-${Date.now()}`,
+            date: new Date().toISOString().split('T')[0],
+            timestamp: Date.now(),
+            itemName: item.itemName,
+            category: item.category,
+            transactionType: 'adjustment',
+            quantity: newStock,
+            unit: item.unit,
+            notes: 'Farmer physical stock count adjustment'
+          };
+          const updatedItem = inventoryService.applyTransaction(item, adjTx);
+          this.inventory.set(key, updatedItem);
+          indexedDbService.recordInventoryLedgerTransaction(adjTx).catch(() => {});
         }
       }
 
@@ -1329,40 +2067,37 @@ export class ConversationEngine {
         te: `మీ ఎరువుల నిల్వను ${newStock} కేజీలుగా సవరించి నమోదు చేశాను.`,
         hi: `आपका खाद का स्टॉक सुधारकर ${newStock} किलोग्राम दर्ज कर लिया गया है।`
       });
-
       this.addAssistantTurn(responseText);
       return { responseText, isDiagnosticComplete: true, intent: 'farm_record_correction' };
     }
 
-    // 3. Location/field note: "That purchase was for my other field"
     if (textLower.includes('other field') || textLower.includes('different field') || rawText.includes('వేరే పొలం') || rawText.includes('दूसरे खेत')) {
+      const otherField = this.ctxManager.resolveFieldReference('other field');
       const responseText = this.getLocalizedText({
-        en: 'I have noted that this record applies to your other field.',
+        en: otherField
+          ? `I have noted that this record applies to your ${otherField.name} (${otherField.currentCrop}).`
+          : 'I have noted that this record applies to your other field.',
         te: 'ఈ నమోదు మీ వేరే పొలానికి సంబంధించినదిగా నమోదు చేశాను.',
         hi: 'मैंने नोट कर लिया है कि यह रिकॉर्ड आपके दूसरे खेत के लिए है।'
       });
-
       this.addAssistantTurn(responseText);
       return { responseText, isDiagnosticComplete: true, intent: 'farm_record_correction' };
     }
 
-    // 4. Quantity correction: "No, I said 3 kg, not 5"
     const isCorrection =
       (textLower.includes('no') || textLower.includes('not') || rawText.includes('కాదు') || rawText.includes('లేదు') || rawText.includes('नहीं')) &&
       (textLower.includes('said') || textLower.includes('meant') || textLower.includes('change') || rawText.includes('అన్నాను') || rawText.includes('చెప్పాను') || rawText.includes('कहा था'));
 
     if (!isCorrection) return null;
 
-    // Check if correcting a quantity (e.g. "No, I said 3 kilograms, not 5")
     const match = textLower.match(/(\d+(\.\d+)?)\s*(kg|kilograms|కిలో|కేజీ|किलो)/i) || textLower.match(/\b(\d+)\b/);
     const correctedQty = match ? parseFloat(match[1]) : 3.0;
 
-    // Update in-memory state and mirrored records
-    if (this.lastRecordedAction) {
-      const diff = correctedQty - this.lastRecordedAction.originalQuantity;
-      if (this.lastRecordedAction.type === 'purchase') {
+    if (this.ctxManager.lastOperation && this.ctxManager.lastOperation.originalQuantity !== undefined) {
+      const diff = correctedQty - this.ctxManager.lastOperation.originalQuantity;
+      if (this.ctxManager.lastOperation.type === 'purchase') {
         const pur =
-          this.purchases.find((p) => p.id === this.lastRecordedAction!.id) ||
+          this.purchases.find((p) => p.id === this.ctxManager.lastOperation!.id) ||
           this.purchases[this.purchases.length - 1];
         if (pur) {
           pur.quantity = correctedQty;
@@ -1371,11 +2106,11 @@ export class ConversationEngine {
         }
         for (const item of this.inventory.values()) {
           item.purchasedQuantity = Math.max(0, item.purchasedQuantity + diff);
-          item.recordedStock = Math.max(0, item.recordedStock + diff);
+          item.recordedStock = inventoryService.calculateClosingStock(item);
         }
-      } else if (this.lastRecordedAction.type === 'activity') {
+      } else if (this.ctxManager.lastOperation.type === 'activity') {
         const act =
-          this.activities.find((a) => a.id === this.lastRecordedAction!.id) ||
+          this.activities.find((a) => a.id === this.ctxManager.lastOperation!.id) ||
           this.activities[this.activities.length - 1];
         if (act) {
           act.quantity = correctedQty;
@@ -1383,10 +2118,10 @@ export class ConversationEngine {
         }
         for (const item of this.inventory.values()) {
           item.usedQuantity = Math.max(0, item.usedQuantity + diff);
-          item.recordedStock = Math.max(0, item.recordedStock - diff);
+          item.recordedStock = inventoryService.calculateClosingStock(item);
         }
       }
-      this.lastRecordedAction.originalQuantity = correctedQty;
+      this.ctxManager.lastOperation.originalQuantity = correctedQty;
     }
 
     const responseText = this.getLocalizedText({
@@ -1394,59 +2129,74 @@ export class ConversationEngine {
       te: `మీరు చెప్పినట్లుగా రికార్డును ${correctedQty} కేజీలుగా సవరించి నవీకరించాను.`,
       hi: `आपके कहे अनुसार रिकॉर्ड को सुधारकर ${correctedQty} किलोग्राम कर दिया गया है।`
     });
-
     this.addAssistantTurn(responseText);
     return { responseText, isDiagnosticComplete: true, intent: 'farm_record_correction' };
   }
 
   // ==========================================
-  // AGRICULTURAL DIAGNOSIS HANDLER
+  // AGRICULTURAL DIAGNOSIS & CLARIFICATION
   // ==========================================
 
   private handleAgriculturalDiagnosisMatches(matches: { record: AgriculturalRecord }[], textLower: string): ProcessedResponse {
     const topMatch = matches[0].record;
     this.context.possibleRecordIds = matches.map((m) => m.record.id);
 
-    // Multi-turn case: Cotton Magnesium deficiency
     if (topMatch.id === 'cotton-mg-deficiency') {
       this.context.activeCrop = 'Cotton';
       this.context.detectedProblem = 'Magnesium Deficiency';
 
       const alreadyHasLower = textLower.includes('lower') || textLower.includes('bottom') || textLower.includes('క్రింది') || textLower.includes('పాత') || textLower.includes('नीचे');
-      const alreadyHasVeins = textLower.includes('vein') || textLower.includes('ఈనెలు') || textLower.includes('नसें');
+      const alreadyHasVeinsGreen = textLower.includes('vein') || textLower.includes('green') || textLower.includes('ఈనె') || textLower.includes('నస');
 
-      if (alreadyHasLower && alreadyHasVeins) {
-        return this.generateDirectDiagnosis(topMatch);
-      }
-
-      if (!this.context.questionsAsked.includes('lower_vs_upper')) {
-        this.context.questionsAsked.push('lower_vs_upper');
-        this.context.pendingClarification = 'lower_vs_upper';
+      if (!alreadyHasLower && !this.context.questionsAsked.includes('lower_leaves')) {
+        this.context.questionsAsked.push('lower_leaves');
+        this.context.pendingClarification = 'lower_leaves';
 
         const responseText = this.getLocalizedText({
-          en: 'I understand your cotton leaves are turning yellow or reddish. Are the lower older leaves affected first, or the upper top leaves?',
-          te: 'మీ ప్రత్తి ఆకులు పసుపు లేదా ఎరుపు రంగులోకి మారుతున్నాయని అర్థమైంది. క్రింది పాత ఆకులు ముందుగా మారాయా లేక పై లేత ఆకులూ?',
-          hi: 'कपास की पत्तियां पीली या लाल हो रही हैं। क्या पहले नीचे की पुरानी पत्तियां प्रभावित हुई हैं या ऊपर की नई पत्तियां?'
+          en: 'I understand your cotton leaves are changing color. Are the older lower leaves turning yellow or reddish first?',
+          te: 'మీ ప్రత్తి ఆకులు రంగు మారుతున్నాయని అర్థమైంది. ముందుగా క్రింది పాత ఆకులు పసుపు లేదా ఎరుపు రంగులోకి మారుతున్నాయా?',
+          hi: 'मैं समझ गया कि आपकी कपास की पत्तियां रंग बदल रही हैं। क्या पहले नीचे की पुरानी पत्तियां पीली या लाल हो रही हैं?'
         });
-
         this.addAssistantTurn(responseText);
-        return { responseText, suggestedFollowUp: 'lower_vs_upper', isDiagnosticComplete: false, intent: 'agricultural' };
+        return { responseText, suggestedFollowUp: 'lower_leaves', isDiagnosticComplete: false, intent: 'agricultural' };
+      }
+
+      if (!alreadyHasVeinsGreen && !this.context.questionsAsked.includes('veins_green')) {
+        this.context.questionsAsked.push('veins_green');
+        this.context.pendingClarification = 'veins_green';
+        const responseText = this.getLocalizedText({
+          en: 'Are the leaf veins remaining green while the tissue between veins yellows?',
+          te: 'ఆకు ఈనెలు ఆకుపచ్చగానే ఉండి, ఈనెల మధ్య భాగం మాత్రమే పసుపు రంగులోకి మారిందా?',
+          hi: 'क्या पत्तियों की नसें हरी हैं और केवल बीच का हिस्सा पीला हो रहा है?'
+        });
+        this.addAssistantTurn(responseText);
+        return { responseText, suggestedFollowUp: 'veins_green', isDiagnosticComplete: false, intent: 'agricultural' };
       }
     }
 
-    // Direct diagnosis for specific match
+    // Record genuine Crop Observation locally
+    const obs: CropObservation = {
+      id: `obs-${Date.now()}`,
+      date: new Date().toISOString().split('T')[0],
+      timestamp: Date.now(),
+      crop: topMatch.crop,
+      fieldId: this.ctxManager.activeField?.id,
+      symptom: textLower.slice(0, 120),
+      diagnosis: topMatch.problemName.en,
+      severity: 'medium'
+    };
+    indexedDbService.saveCropObservation(obs).catch(() => {});
+
     return this.generateDirectDiagnosis(topMatch);
   }
 
-  private handleClarificationResponse(textLower: string, isOffline: boolean): ProcessedResponse {
+  private handleClarificationResponse(textLower: string, _isOffline: boolean): ProcessedResponse {
     const clarificationType = this.context.pendingClarification;
     this.context.pendingClarification = null;
 
-    if (clarificationType === 'lower_vs_upper') {
-      const mentionsLower =
-        textLower.includes('lower') || textLower.includes('bottom') || textLower.includes('క్రింది') || textLower.includes('పాత') || textLower.includes('नीचे');
-
-      if (mentionsLower) {
+    if (clarificationType === 'lower_leaves') {
+      const isYes = isAffirmativeUtterance(textLower, textLower);
+      if (isYes) {
         this.context.symptomsConfirmed.push('lower_leaves_affected');
         if (!this.context.questionsAsked.includes('veins_green')) {
           this.context.questionsAsked.push('veins_green');
@@ -1457,19 +2207,13 @@ export class ConversationEngine {
             te: 'సరే. ఆకు ఈనెలు ఆకుపచ్చగానే ఉండి, ఈనెల మధ్య భాగం మాత్రమే పసుపు లేదా ఎరుపు రంగులోకి మారిందా?',
             hi: 'समझ गया। क्या पत्तियों की नसें हरी हैं और केवल बीच का हिस्सा पीला या लाल हो रहा है?'
           });
-
           this.addAssistantTurn(responseText);
           return { responseText, suggestedFollowUp: 'veins_green', isDiagnosticComplete: false, intent: 'agricultural' };
         }
       }
     }
 
-    if (clarificationType === 'veins_green') {
-      const record = AGRICULTURAL_KNOWLEDGE.find((r) => r.id === 'cotton-mg-deficiency')!;
-      return this.generateDirectDiagnosis(record);
-    }
-
-    const record = AGRICULTURAL_KNOWLEDGE[0];
+    const record = AGRICULTURAL_KNOWLEDGE.find((r) => r.id === 'cotton-mg-deficiency') || AGRICULTURAL_KNOWLEDGE[0];
     return this.generateDirectDiagnosis(record);
   }
 
@@ -1490,129 +2234,14 @@ export class ConversationEngine {
   }
 
   // ==========================================
-  // CONVERSATIONAL INTENTS (GREETINGS, PRESENCE, ETC.)
-  // ==========================================
-
-  private checkConversationalIntent(textLower: string, rawText: string): ProcessedResponse | null {
-    // 1. Presence
-    const presencePatterns = [
-      'are you there', 'you there', 'can you hear me', 'are you listening',
-      'నువ్వు ఉన్నావా', 'ఉన్నావా', 'ఉన్నారా', 'వింటున్నావా', 'వింటున్నారా',
-      'क्या आप हैं', 'क्या आप सुन रहे हैं', 'सुन रहे हो', 'वहां हो'
-    ];
-    if (presencePatterns.some((p) => textLower.includes(p) || rawText.includes(p))) {
-      const responseText = this.getLocalizedText({
-        en: "Yes, I am right here and listening! Tell me what's happening with your crops.",
-        te: 'అవును, నేను ఇక్కడే వింటున్నాను! మీ పంటలో ఏమి జరుగుతుందో చెప్పండి.',
-        hi: 'हाँ, मैं यहीं हूँ और सुन रहा हूँ! अपनी फसल के बारे में बताएं कि क्या समस्या आ रही है।'
-      });
-      this.addAssistantTurn(responseText);
-      return { responseText, isDiagnosticComplete: false, intent: 'presence' };
-    }
-
-    // 2. Pure Greeting
-    const isPureGreeting =
-      textLower === 'hi' || textLower === 'hello' || textLower === 'hey' || textLower === 'hi there' ||
-      rawText.includes('నమస్కారం') || rawText.includes('నమస్తే') || rawText.includes('హలో') || rawText.includes('హాయ్') ||
-      rawText.includes('नमस्ते') || rawText.includes('नमस्कार') || rawText.includes('राम राम');
-
-    if (isPureGreeting) {
-      const responseText = this.getLocalizedText({
-        en: 'Hello! I am Kisan Voice, your agricultural assistant. How can I help you with your farming today?',
-        te: 'నమస్కారం! నేను కిసాన్ వాయిస్. ఈ రోజు మీ వ్యవసాయం లేదా పంటలలో ఎలా సహాయపడగలను?',
-        hi: 'नमस्ते! मैं किसान वॉइस कृषि सहायक हूँ। आज आपकी खेती और फसलों में क्या सहायता कर सकता हूँ?'
-      });
-      this.addAssistantTurn(responseText);
-      return { responseText, isDiagnosticComplete: false, intent: 'greeting' };
-    }
-
-    // 3. Wellbeing
-    const wellbeingPatterns = [
-      'how are you', 'how are you doing', 'బాగున్నారా', 'ఎలా ఉన్నారు', 'క్షేమమా', 'आप कैसे हैं', 'कैसे हो'
-    ];
-    if (wellbeingPatterns.some((p) => textLower.includes(p) || rawText.includes(p))) {
-      const responseText = this.getLocalizedText({
-        en: "I am doing well, ready to help with your farm! Tell me what's going on in your fields.",
-        te: 'నేను బాగున్నాను! రైతు సోదరులకు సాయం చేయడానికి సిద్ధంగా ఉన్నాను. మీ చేనులో ఏ పంట వేశారు?',
-        hi: 'मैं ठीक हूँ और आपकी सहायता के लिए तैयार हूँ! बताएं, आपके खेत में क्या चल रहा है?'
-      });
-      this.addAssistantTurn(responseText);
-      return { responseText, isDiagnosticComplete: false, intent: 'greeting' };
-    }
-
-    // 4. Identity
-    const identityPatterns = [
-      'who are you', 'what is your name', 'నువ్వు ఎవరు', 'మీరు ఎవరు', 'మీ పేరు ఏమిటి', 'आप कौन हैं', 'तुम कौन हो'
-    ];
-    if (identityPatterns.some((p) => textLower.includes(p) || rawText.includes(p))) {
-      const responseText = this.getLocalizedText({
-        en: 'I am Kisan Voice, your personal voice-based farm manager and agricultural assistant. I help you plan crops, manage inputs, track expenses, and diagnose pests.',
-        te: 'నేను కిసాన్ వాయిస్ — మీ వ్యక్తిగత వాయిస్-ఆధారిత ఫామ్ మేనేజర్ మరియు వ్యవసాయ సహాయకుడిని. సాగు ప్రణాళిక, ఎరువులు, ఖర్చులు మరియు పంటల సంరక్షణలో సహాయం చేస్తాను.',
-        hi: 'मैं किसान वॉइस हूँ — आपका निजी वॉइस-आधारित फार्म मैनेजर और कृषि सहायक। मैं फसल योजना, खाद-बीज प्रबंधन और खर्चों का हिसाब रखने में मदद करता हूँ।'
-      });
-      this.addAssistantTurn(responseText);
-      return { responseText, isDiagnosticComplete: false, intent: 'identity' };
-    }
-
-    // 5. Gratitude
-    const gratitudePatterns = [
-      'thank you', 'thanks', 'thank you so much', 'ధన్యవాదాలు', 'థాంక్స్', 'చాలా సంతోషం', 'धन्यवाद', 'शुक्रिया'
-    ];
-    if (gratitudePatterns.some((p) => textLower.includes(p) || rawText.includes(p))) {
-      const responseText = this.getLocalizedText({
-        en: "You're very welcome! I'm always here to support your farming. Feel free to ask anytime you need advice.",
-        te: 'చాలా సంతోషం! మీ పంటలు సమృద్ధిగా పండాలని ఆశిస్తున్నాను. మీకు ఎప్పుడు సందేహం వచ్చినా నిస్సందేహంగా అడగండి.',
-        hi: 'आपका बहुत-बहुत स्वागत है! आपकी फसल अच्छी और स्वस्थ रहे। जब भी जरूरत हो, बेझिझक पूछ सकते हैं।'
-      });
-      this.addAssistantTurn(responseText);
-      return { responseText, isDiagnosticComplete: false, intent: 'gratitude' };
-    }
-
-    return null;
-  }
-
-  // ==========================================
-  // TRANSACTION CONFIRMATION HANDLER
+  // CONFIRMATION, HARVEST, SALE, DIARY & CONVERSATION
   // ==========================================
 
   private handlePendingConfirmation(textLower: string, rawText: string): ProcessedResponse | null {
     if (!this.pendingConfirmation) return null;
 
-    const isAffirmative =
-      textLower === 'yes' ||
-      textLower.includes('yes') ||
-      textLower.includes('confirm') ||
-      textLower.includes('correct') ||
-      textLower.includes('save') ||
-      textLower.includes('right') ||
-      textLower.includes('sure') ||
-      textLower.includes('ok') ||
-      textLower.includes('okay') ||
-      rawText.includes('అవును') ||
-      rawText.includes('సరే') ||
-      rawText.includes('హా') ||
-      rawText.includes('కరెక్ట్') ||
-      rawText.includes('నమోదు') ||
-      rawText.includes('हाँ') ||
-      rawText.includes('सही') ||
-      rawText.includes('ठीक है');
-
-    const isNegative =
-      textLower === 'no' ||
-      textLower.includes('no') ||
-      textLower.includes('cancel') ||
-      textLower.includes('wrong') ||
-      textLower.includes('dont') ||
-      textLower.includes("don't") ||
-      rawText.includes('వద్దు') ||
-      rawText.includes('కాదు') ||
-      rawText.includes('రద్దు') ||
-      rawText.includes('తప్పు') ||
-      rawText.includes('లేదు') ||
-      rawText.includes('नहीं') ||
-      rawText.includes('रद्द') ||
-      rawText.includes('गलत');
-
+    const isAffirmative = isAffirmativeUtterance(textLower, rawText);
+    const isNegative = isNegativeUtterance(textLower, rawText);
     const pending = this.pendingConfirmation;
 
     if (isAffirmative) {
@@ -1621,25 +2250,23 @@ export class ConversationEngine {
       if (pending.type === 'purchase') {
         const purchase: FarmPurchase = pending.data;
         this.purchases.push(purchase);
-        const invId = purchase.itemName.toLowerCase();
-        const existing = this.inventory.get(invId);
-        if (existing) {
-          existing.purchasedQuantity += purchase.quantity;
-          existing.recordedStock += purchase.quantity;
-          existing.lastUpdated = Date.now();
-        } else {
-          this.inventory.set(invId, {
-            id: `inv-${Date.now()}`,
-            itemName: purchase.itemName,
-            category: purchase.category,
-            unit: purchase.unit,
-            purchasedQuantity: purchase.quantity,
-            usedQuantity: 0,
-            recordedStock: purchase.quantity,
-            lastUpdated: Date.now()
-          });
-        }
-        this.lastRecordedAction = { type: 'purchase', id: purchase.id, originalQuantity: purchase.quantity };
+        const invKey = purchase.itemName.toLowerCase();
+        const existing = this.inventory.get(invKey);
+        const tx: InventoryTransaction = {
+          id: `tx-pur-${purchase.id}`,
+          date: purchase.date,
+          timestamp: purchase.timestamp,
+          itemName: purchase.itemName,
+          category: purchase.category,
+          transactionType: 'purchase',
+          quantity: purchase.quantity,
+          unit: purchase.unit,
+          cost: purchase.totalCost,
+          refId: purchase.id
+        };
+        const updated = inventoryService.applyTransaction(existing, tx);
+        this.inventory.set(invKey, updated);
+        this.ctxManager.lastOperation = { type: 'purchase', id: purchase.id, originalQuantity: purchase.quantity };
         indexedDbService.recordPurchase(purchase).catch(() => {});
       } else if (pending.type === 'activity') {
         const activity: FarmActivity = pending.data;
@@ -1660,20 +2287,17 @@ export class ConversationEngine {
         te: 'లావాదేవీ నిర్ధారించబడింది మరియు మీ వ్యవసాయ రికార్డులలో భద్రపరచబడింది.',
         hi: 'लेन-देन की पुष्टि हो गई है और आपके कृषि रिकॉर्ड में सुरक्षित कर लिया गया है।'
       });
-
       this.addAssistantTurn(responseText);
       return { responseText, isDiagnosticComplete: true, intent: 'transaction_confirm' };
     }
 
     if (isNegative) {
       this.pendingConfirmation = null;
-
       const responseText = this.getLocalizedText({
         en: 'Cancelled. The transaction was not saved.',
         te: 'రద్దు చేయబడింది. నమోదు భద్రపరచబడలేదు.',
         hi: 'रद्द कर दिया गया। एंट्री सेव नहीं की गई।'
       });
-
       this.addAssistantTurn(responseText);
       return { responseText, isDiagnosticComplete: true, intent: 'transaction_cancel' };
     }
@@ -1687,21 +2311,14 @@ export class ConversationEngine {
     return { responseText: reprompt, isDiagnosticComplete: false, intent: 'transaction_confirm' };
   }
 
-  // ==========================================
-  // HARVEST RECORDING INTENT
-  // ==========================================
-
   private checkHarvestIntent(textLower: string, rawText: string): ProcessedResponse | null {
     const isHarvest =
       textLower.includes('harvest') ||
       textLower.includes('harvested') ||
       textLower.includes('picked') ||
-      textLower.includes('plucked') ||
       rawText.includes('కోత') ||
       rawText.includes('కోశాము') ||
-      rawText.includes('కోశాం') ||
       rawText.includes('దిగుబడి') ||
-      rawText.includes('తుడాయి') ||
       rawText.includes('तुड़ाई') ||
       rawText.includes('तोड़ी') ||
       rawText.includes('कटाई');
@@ -1709,7 +2326,7 @@ export class ConversationEngine {
     if (!isHarvest) return null;
 
     this.detectCrop(textLower);
-    const crop = this.context.activeCrop || (this.activePlan ? this.activePlan.crop : 'Chilli');
+    const crop = this.ctxManager.resolveCropReference(textLower) || 'Chilli';
 
     let qty = 10;
     let unit = 'bags';
@@ -1723,12 +2340,13 @@ export class ConversationEngine {
     }
 
     const harvestQtyKg = unit === 'quintals' ? qty * 100 : unit === 'bags' ? qty * 45 : qty;
-
     const harvest: HarvestRecord = {
       id: 'harv-' + Date.now(),
+      idempotencyKey: generateUUID(),
       date: new Date().toISOString().split('T')[0],
       timestamp: Date.now(),
       crop,
+      fieldId: this.ctxManager.activeField?.id,
       quantityKg: harvestQtyKg,
       notes: `Recorded via voice: ${qty} ${unit}`
     };
@@ -1741,14 +2359,9 @@ export class ConversationEngine {
       te: `ఈరోజు ${qty} ${unit} ${crop} కోతను మీ రికార్డులలో నమోదు చేశాను.`,
       hi: `आज ${qty} ${unit} ${crop} की तुड़ाई आपके कृषि रिकॉर्ड में दर्ज कर ली गई है।`
     });
-
     this.addAssistantTurn(responseText);
     return { responseText, isDiagnosticComplete: true, intent: 'harvest_record' };
   }
-
-  // ==========================================
-  // CROP SALES & REVENUE INTENT
-  // ==========================================
 
   private checkSaleIntent(textLower: string, rawText: string): ProcessedResponse | null {
     const isSale =
@@ -1758,10 +2371,6 @@ export class ConversationEngine {
       rawText.includes('అమ్మేశాను') ||
       rawText.includes('అమ్మాను') ||
       rawText.includes('విక్రయించాను') ||
-      rawText.includes('ఆదాయం') ||
-      rawText.includes('వాచాయి') ||
-      rawText.includes('వచ్చాయి') ||
-      rawText.includes('మిలే') ||
       rawText.includes('बेचा') ||
       rawText.includes('बेची') ||
       rawText.includes('बिक्री');
@@ -1769,18 +2378,15 @@ export class ConversationEngine {
     if (!isSale) return null;
 
     this.detectCrop(textLower);
-    const crop = this.context.activeCrop || (this.activePlan ? this.activePlan.crop : 'Chilli');
+    const crop = this.ctxManager.resolveCropReference(textLower) || 'Chilli';
 
     let qty = 5;
     let unit = 'quintals';
-    let totalRevenue = 90000;
-
+    const explicitRev = extractCostRupees(textLower, rawText);
     const numMatches = textLower.match(/\b\d{4,7}\b/);
-    if (numMatches) {
-      totalRevenue = parseInt(numMatches[0], 10);
-    }
+    const totalRevenue = explicitRev ?? (numMatches ? parseInt(numMatches[0], 10) : 90000);
 
-    const qtyMatch = textLower.match(/(\d+(\.\d+)?)\s*(quintals|quintal|bags|bag|kg|కిలో|క్వింటా|బస్తా|क्विंटल|बोरी)/i);
+    const qtyMatch = textLower.match(/(\d+(\.\d+)?)\s*(quintals|quintal|bags|bag|kg|కిలో|క్వింటా|బస్తా|क्विंटल|बोरी|किलो)/i);
     if (qtyMatch) {
       qty = parseFloat(qtyMatch[1]);
       if (qtyMatch[3]?.toLowerCase().includes('bag')) unit = 'bags';
@@ -1789,9 +2395,9 @@ export class ConversationEngine {
     }
 
     const saleQtyKg = unit === 'quintals' ? qty * 100 : unit === 'bags' ? qty * 45 : qty;
-
     const sale: CropSaleRecord = {
       id: 'sale-' + Date.now(),
+      idempotencyKey: generateUUID(),
       date: new Date().toISOString().split('T')[0],
       timestamp: Date.now(),
       crop,
@@ -1809,17 +2415,11 @@ export class ConversationEngine {
       te: `₹${totalRevenue} కు ${qty} ${unit} ${crop} అమ్మకాన్ని మీ ఆదాయ రికార్డులలో నమోదు చేశాను.`,
       hi: `₹${totalRevenue} में ${qty} ${unit} ${crop} की बिक्री आपके आय रिकॉर्ड में दर्ज कर ली गई है।`
     });
-
     this.addAssistantTurn(responseText);
     return { responseText, isDiagnosticComplete: true, intent: 'sale_record' };
   }
 
-  // ==========================================
-  // DIARY & ACTIVITY QUERIES
-  // ==========================================
-
   private checkDiaryQueryIntent(textLower: string, rawText: string): ProcessedResponse | null {
-    // 1. "When did I last irrigate..."
     const isLastIrrigation =
       (textLower.includes('irrigate') || textLower.includes('irrigation') || textLower.includes('water') || rawText.includes('నీరు') || rawText.includes('తడి') || rawText.includes('सिंचाई')) &&
       (textLower.includes('last') || textLower.includes('when') || rawText.includes('చివరిసారి') || rawText.includes('ఎప్పుడు') || rawText.includes('आखिरी बार') || rawText.includes('कब'));
@@ -1827,68 +2427,71 @@ export class ConversationEngine {
     if (isLastIrrigation) {
       const irrigations = this.activities.filter((a) => a.activityType === 'irrigation');
       const latest = irrigations.length > 0 ? irrigations[irrigations.length - 1] : null;
-      const crop = this.context.activeCrop || 'Chilli';
-      const dateStr = latest ? latest.date : 'yesterday';
-
-      const responseText = this.getLocalizedText({
-        en: `You last recorded irrigation for your ${crop.toLowerCase()} crop on ${dateStr}.`,
-        te: `మీరు చివరగా ${dateStr} న మీ ${crop} పంటకు నీరు పెట్టినట్లు రికార్డు అయింది.`,
-        hi: `आपने पिछली बार ${dateStr} को अपनी ${crop} फसल में सिंचाई दर्ज की थी।`
-      });
-
+      const crop = this.ctxManager.resolveCropReference(textLower) || 'crop';
+      const responseText = latest
+        ? this.getLocalizedText({
+            en: `You last recorded irrigation for your ${crop.toLowerCase()} on ${latest.date}.`,
+            te: `మీరు చివరగా ${latest.date} న మీ ${crop} పంటకు నీరు పెట్టినట్లు రికార్డు అయింది.`,
+            hi: `आपने पिछली बार ${latest.date} को अपनी ${crop} फसल में सिंचाई दर्ज की थी।`
+          })
+        : this.getLocalizedText({
+            en: `You have not recorded any irrigation activities for your ${crop.toLowerCase()} yet.`,
+            te: `మీ ${crop} పంటకు ఇంకా నీటి పారుదల వివరాలు నమోదు కాలేదు.`,
+            hi: `अभी तक आपकी ${crop} फसल के लिए कोई सिंचाई गतिविधि दर्ज नहीं की गई है।`
+          });
       this.addAssistantTurn(responseText);
       return { responseText, isDiagnosticComplete: true, intent: 'diary_query' };
     }
 
-    // 2. "How much fertilizer did I use this week?"
     const isWeekFertilizer =
-      (textLower.includes('fertilizer') || textLower.includes('urea') || rawText.includes('ఎరువు') || rawText.includes('యూరియా') || rawText.includes('खाद')) &&
-      (textLower.includes('this week') || textLower.includes('past week') || rawText.includes('ఈ వారం') || rawText.includes('వారం') || rawText.includes('इस हफ्ते') || rawText.includes('सप्ताह'));
+      (textLower.includes('fertilizer') || textLower.includes('urea') || rawText.includes('ఎరువు') || rawText.includes('खाद')) &&
+      (textLower.includes('this week') || textLower.includes('past week') || textLower.includes('have i used') || rawText.includes('ఈ వారం') || rawText.includes('వార') || rawText.includes('इस हफ्ते') || rawText.includes('इस्तेमाल किया'));
 
     if (isWeekFertilizer) {
       const fertUsed = this.activities
         .filter((a) => a.activityType === 'fertilizer_application' && a.quantity)
         .reduce((sum, a) => sum + (a.quantity || 0), 0);
-      const usedQty = fertUsed > 0 ? fertUsed : 10;
 
       const responseText = this.getLocalizedText({
-        en: `Over the past week, you have applied ${usedQty} kilograms of fertilizer in your fields.`,
-        te: `గత వారం రోజుల్లో మీరు పొలంలో మొత్తం ${usedQty} కేజీల ఎరువును ఉపయోగించారు.`,
-        hi: `पिछले एक हफ्ते में आपने अपने खेत में कुल ${usedQty} किलोग्राम खाद का उपयोग किया है।`
+        en: `According to your farm diary, you have applied ${fertUsed} kilograms of fertilizer.`,
+        te: `మీ ఫామ్ డైరీ ప్రకారం మీరు మొత్తం ${fertUsed} కేజీల ఎరువును ఉపయోగించారు.`,
+        hi: `आपकी कृषि डायरी के अनुसार आपने कुल ${fertUsed} किलोग्राम खाद का उपयोग किया है।`
       });
-
       this.addAssistantTurn(responseText);
       return { responseText, isDiagnosticComplete: true, intent: 'diary_query' };
     }
 
-    // 3. "What did I do yesterday?" / "Diary activities"
     const isYesterdayOrDiary =
       textLower.includes('yesterday') ||
       textLower.includes('diary') ||
       textLower.includes('what did i do') ||
+      textLower.includes('previous farm records') ||
       rawText.includes('నిన్న') ||
       rawText.includes('డైరీ') ||
       rawText.includes('పనులు చేశాను') ||
-      rawText.includes('పని చేశాను') ||
       rawText.includes('कल क्या किया') ||
       rawText.includes('कल क्या काम');
 
     if (isYesterdayOrDiary) {
-      const crop = this.context.activeCrop || 'Chilli';
-      const recentActs = this.activities.slice(-2);
-      let actSummary = '';
-      if (recentActs.length > 0) {
-        actSummary = recentActs.map((a) => a.notes || a.activityType).join(', ');
-      } else {
-        actSummary = 'applied 10 kg fertilizer and scheduled irrigation';
+      const recentActs = this.activities.slice(-3);
+      if (recentActs.length === 0 && this.purchases.length === 0) {
+        const msg = this.getLocalizedText({
+          en: 'You do not have any recorded farm activities or purchases in your diary yet.',
+          te: 'మీ వ్యవసాయ డైరీలో ఇంకా పనులు లేదా కొనుగోళ్లు నమోదు కాలేదు.',
+          hi: 'आपकी कृषि डायरी में अभी तक कोई गतिविधि या खरीद दर्ज नहीं है।'
+        });
+        this.addAssistantTurn(msg);
+        return { responseText: msg, isDiagnosticComplete: true, intent: 'diary_query' };
       }
 
+      const summary = recentActs.map((a) => a.notes || `${a.activityType} on ${a.crop}`).join(', ');
       const responseText = this.getLocalizedText({
-        en: `Your recorded farm activities: you ${actSummary} on your ${crop.toLowerCase()} field.`,
-        te: `మీ వ్యవసాయ డైరీ ప్రకారం: మీ ${crop} చేనులో ఎరువు వేశారు మరియు నీరు పెట్టడం నమోదైంది.`,
-        hi: `आपकी कृषि डायरी के अनुसार: आपने अपने ${crop} के खेत में खाद डाली और सिंचाई की गतिविधि दर्ज है।`
+        en: recentActs.length > 0
+          ? `Your recorded farm activities: ${summary}.`
+          : `You have ${this.purchases.length} recorded purchase(s) in your farm diary.`,
+        te: `మీ వ్యవసాయ డైరీలో నమోదైన పనులు: ${summary || `${this.purchases.length} కొనుగోళ్లు`}.`,
+        hi: `आपकी कृषि डायरी में दर्ज कार्य: ${summary || `${this.purchases.length} खरीद`}।`
       });
-
       this.addAssistantTurn(responseText);
       return { responseText, isDiagnosticComplete: true, intent: 'diary_query' };
     }
@@ -1896,35 +2499,110 @@ export class ConversationEngine {
     return null;
   }
 
-  // ==========================================
-  // PENDING WORK QUERY
-  // ==========================================
-
   private checkPendingWorkIntent(textLower: string, rawText: string): ProcessedResponse | null {
     const isPendingWork =
       textLower.includes('pending work') ||
       textLower.includes('what work is pending') ||
       textLower.includes('pending tasks') ||
-      textLower.includes('work pending') ||
+      textLower.includes('pending farming activities') ||
       rawText.includes('పెండింగ్ పనులు') ||
       rawText.includes('ఏ పనులు చేయాలి') ||
-      rawText.includes('ఏం పనులు చేయాలి') ||
       rawText.includes('ఏ పనులు మిగిలి ఉన్నాయి') ||
       rawText.includes('क्या काम बाकी है') ||
       rawText.includes('बाकी काम');
 
     if (!isPendingWork) return null;
 
-    const crop = this.context.activeCrop || (this.activePlan ? this.activePlan.crop : 'Chilli');
-
-    const responseText = this.getLocalizedText({
-      en: `Your pending farm tasks for ${crop.toLowerCase()}: 1. Top dressing with Urea at 30 days. 2. Weeding and moisture maintenance. 3. Thrips pest scouting on leaf undersides.`,
-      te: `మీ ${crop} పంటలో పెండింగ్ పనులు: 1. 30 రోజులకు యూరియా మొదటి మోతాదు వేయడం. 2. కలుపు తీత మరియు తేమ యాజమాన్యం. 3. ఆకుల అడుగున తామర పురుగుల పర్యవేక్షణ.`,
-      hi: `आपकी ${crop} फसल के बाकी काम: 1. 30 दिन पर यूरिया की टॉप ड्रेसिंग। 2. निराई-गुड़ाई और नमी प्रबंधन। 3. पत्तियों के नीचे थ्रिप्स कीट की जांच।`
-    });
+    const crop = this.context.activeCrop || this.ctxManager.activePlan?.crop || 'Chilli';
+    const nextTask = this.ctxManager.activePlan?.stages[0]?.tasks;
+    const responseText = nextTask
+      ? this.getLocalizedText({
+          en: `Your pending farm tasks for ${crop.toLowerCase()}: ${nextTask.en.join(', ')}.`,
+          te: `మీ ${crop} పంటలో పెండింగ్ పనులు: ${nextTask.te.join(', ')}.`,
+          hi: `आपकी ${crop} फसल के बाकी काम: ${nextTask.hi.join(', ')}।`
+        })
+      : this.getLocalizedText({
+          en: `Your pending farm tasks for ${crop.toLowerCase()}: 1. Top dressing with Urea at 30 days. 2. Weeding and moisture maintenance. 3. Pest scouting on leaf undersides.`,
+          te: `మీ ${crop} పంటలో పెండింగ్ పనులు: 1. 30 రోజులకు యూరియా వేయడం. 2. కలుపు తీత. 3. ఆకుల అడుగున పురుగుల పర్యవేక్షణ.`,
+          hi: `आपकी ${crop} फसल के बाकी काम: 1. 30 दिन पर यूरिया डालें। 2. निराई-गुड़ाई। 3. कीट जांच।`
+        });
 
     this.addAssistantTurn(responseText);
     return { responseText, isDiagnosticComplete: true, intent: 'pending_work_query' };
+  }
+
+  private checkConversationalIntent(textLower: string, rawText: string): ProcessedResponse | null {
+    const presencePatterns = [
+      'are you there', 'you there', 'can you hear me', 'are you listening',
+      'నువ్వు ఉన్నావా', 'ఉన్నావా', 'ఉన్నారా', 'వింటున్నావా', 'వింటున్నారా',
+      'क्या आप हैं', 'क्या आप सुन रहे हैं', 'सुन रहे हो'
+    ];
+    if (presencePatterns.some((p) => textLower.includes(p) || rawText.includes(p))) {
+      const responseText = this.getLocalizedText({
+        en: "Yes, I am right here and listening! Tell me what's happening on your farm.",
+        te: 'అవును, నేను ఇక్కడే వింటున్నాను! మీ పొలంలో ఏమి జరుగుతుందో చెప్పండి.',
+        hi: 'हाँ, मैं यहीं हूँ और सुन रहा हूँ! अपने खेत के बारे में बताएं।'
+      });
+      this.addAssistantTurn(responseText);
+      return { responseText, isDiagnosticComplete: false, intent: 'presence' };
+    }
+
+    const cleanGreeting = textLower.replace(/[!.,?]/g, '').trim();
+    const isPureGreeting =
+      cleanGreeting === 'hi' || cleanGreeting === 'hello' || cleanGreeting === 'hey' || cleanGreeting === 'hi there' ||
+      rawText.includes('నమస్కారం') || rawText.includes('నమస్తే') || rawText.includes('హలో') || rawText.includes('హాయ్') ||
+      rawText.includes('नमस्ते') || rawText.includes('नमस्कार') || rawText.includes('राम राम');
+
+    if (isPureGreeting) {
+      const responseText = this.getLocalizedText({
+        en: 'Hello! Welcome to Kisan Voice. How is your farming going today?',
+        te: 'నమస్కారం! కిసాన్ వాయిస్‌కు స్వాగతం. ఈరోజు మీ వ్యవసాయ పనులు ఎలా సాగుతున్నాయి?',
+        hi: 'नमस्ते! किसान वॉइस में आपका स्वागत है। आज आपकी खेती कैसी चल रही है?'
+      });
+      this.addAssistantTurn(responseText);
+      return { responseText, isDiagnosticComplete: false, intent: 'greeting' };
+    }
+
+    const wellbeingPatterns = [
+      'how are you', 'how are you doing', 'బాగున్నారా', 'ఎలా ఉన్నారు', 'క్షేమమా', 'आप कैसे हैं', 'कैसे हो'
+    ];
+    if (wellbeingPatterns.some((p) => textLower.includes(p) || rawText.includes(p))) {
+      const responseText = this.getLocalizedText({
+        en: "I am doing well and ready to help with your farm! Tell me what you're working on today.",
+        te: 'నేను బాగున్నాను! ఈరోజు మీ పొలం పనుల్లో ఎలా సహాయపడగలను?',
+        hi: 'मैं ठीक हूँ और आपकी मदद के लिए तैयार हूँ! बताएं आज खेत में क्या काम चल रहा है?'
+      });
+      this.addAssistantTurn(responseText);
+      return { responseText, isDiagnosticComplete: false, intent: 'greeting' };
+    }
+
+    const identityPatterns = [
+      'who are you', 'what is your name', 'నువ్వు ఎవరు', 'మీరు ఎవరు', 'మీ పేరు ఏమిటి', 'आप कौन हैं', 'तुम कौन हो'
+    ];
+    if (identityPatterns.some((p) => textLower.includes(p) || rawText.includes(p))) {
+      const responseText = this.getLocalizedText({
+        en: 'I am Kisan Voice, your personal voice-operated farm manager. I help you register land, plan crops, track purchases and stock, log expenses, and diagnose pests.',
+        te: 'నేను కిసాన్ వాయిస్ — మీ వ్యక్తిగత వాయిస్ ఆధారిత ఫామ్ మేనేజర్. పొలం వివరాలు, సాగు ప్రణాళిక, నిల్వలు, ఖర్చులు మరియు పంటల సంరక్షణలో సహాయం చేస్తాను.',
+        hi: 'मैं किसान वॉइस हूँ — आपका निजी वॉइस फार्म मैनेजर। मैं जमीन, फसल योजना, खाद-बीज स्टॉक, खर्च और फसल रोगों में आपकी मदद करता हूँ।'
+      });
+      this.addAssistantTurn(responseText);
+      return { responseText, isDiagnosticComplete: false, intent: 'identity' };
+    }
+
+    const gratitudePatterns = [
+      'thank you', 'thanks', 'thank you so much', 'ధన్యవాదాలు', 'థాంక్స్', 'చాలా సంతోషం', 'धन्यवाद', 'शुक्रिया'
+    ];
+    if (gratitudePatterns.some((p) => textLower.includes(p) || rawText.includes(p))) {
+      const responseText = this.getLocalizedText({
+        en: "You're very welcome! I'm always here to support your farming.",
+        te: 'ధన్యవాదాలు! మీ పంటలు సమృద్ధిగా పండాలని కోరుకుంటున్నాను.',
+        hi: 'आपका बहुत-बहुत स्वागत है! आपकी फसल अच्छी और स्वस्थ रहे।'
+      });
+      this.addAssistantTurn(responseText);
+      return { responseText, isDiagnosticComplete: false, intent: 'gratitude' };
+    }
+
+    return null;
   }
 
   private addAssistantTurn(text: string, retrievedEvidence?: AgriculturalRecord): void {
@@ -1963,6 +2641,177 @@ export class ConversationEngine {
   }
 }
 
+// ==========================================
+// ENTITY EXTRACTION HELPERS
+// ==========================================
+
+function isLitreUnit(rawUnit: string, rawText: string): boolean {
+  const u = rawUnit.toLowerCase().trim();
+  return (
+    u === 'l' ||
+    u === 'ml' ||
+    u.includes('litre') ||
+    u.includes('liter') ||
+    rawText.includes('లీటర్') ||
+    rawText.includes('लीटर')
+  );
+}
+
 function textTrim(str: string): string {
   return str.trim().replace(/^[^a-zA-Z0-9\u0C00-\u0C7F\u0900-\u097F]+|[^a-zA-Z0-9\u0C00-\u0C7F\u0900-\u097F]+$/g, '');
+}
+
+function rawTextIncludesAny(raw: string, list: string[]): boolean {
+  return list.some((token) => raw.includes(token));
+}
+
+function parseNumberWord(val: string): number {
+  const lower = val.toLowerCase();
+  if (lower === 'one' || lower === 'ఒక' || lower === 'ఒకటి' || lower === 'एक') return 1;
+  if (lower === 'two' || lower === 'రెండు' || lower === 'दो') return 2;
+  if (lower === 'three' || lower === 'మూడు' || lower === 'तीन') return 3;
+  if (lower === 'four' || lower === 'నాలుగు' || lower === 'चार') return 4;
+  if (lower === 'five' || lower === 'ఐదు' || lower === 'पांच') return 5;
+  if (lower === 'six') return 6;
+  if (lower === 'eight') return 8;
+  if (lower === 'ten') return 10;
+  const parsed = parseFloat(val);
+  return Number.isNaN(parsed) ? 1 : parsed;
+}
+
+function capitalizeCrop(name: string): string {
+  const lower = name.toLowerCase();
+  if (lower.includes('chili') || lower.includes('chilli')) return 'Chilli';
+  if (lower.includes('rice') || lower.includes('paddy')) return 'Paddy / Rice';
+  if (lower.includes('corn') || lower.includes('maize')) return 'Maize / Corn';
+  return lower.charAt(0).toUpperCase() + lower.slice(1);
+}
+
+function hasExplicitCropMention(textLower: string): boolean {
+  return (
+    textLower.includes('cotton') ||
+    textLower.includes('paddy') ||
+    textLower.includes('rice') ||
+    textLower.includes('chilli') ||
+    textLower.includes('chili') ||
+    textLower.includes('wheat') ||
+    textLower.includes('maize') ||
+    textLower.includes('tomato') ||
+    textLower.includes('ప్రత్తి') ||
+    textLower.includes('వరి') ||
+    textLower.includes('మిరప') ||
+    textLower.includes('మిర్చి') ||
+    textLower.includes('मिर्च') ||
+    textLower.includes('धान') ||
+    textLower.includes('कपास')
+  );
+}
+
+function extractAreaAcres(textLower: string, rawText: string): number {
+  const regexMatch = textLower.match(/(\d+(\.\d+)?)\s*(acre|acres|ఎకర|एकड़)/i);
+  if (regexMatch) return parseFloat(regexMatch[1]);
+  if (textLower.includes('two') || rawText.includes('రెండు') || rawText.includes('दो')) return 2;
+  if (textLower.includes('three') || rawText.includes('మూడు') || rawText.includes('तीन')) return 3;
+  if (textLower.includes('four') || rawText.includes('నాలుగు') || rawText.includes('चार')) return 4;
+  if (textLower.includes('five') || rawText.includes('ఐదు') || rawText.includes('पांच')) return 5;
+  if (textLower.includes('one') || rawText.includes('ఒక') || rawText.includes('ఒకటి') || rawText.includes('एक')) return 1;
+  return 0;
+}
+
+function detectDistrictInText(textLower: string, rawText: string): string | null {
+  if (textLower.includes('guntur') || rawText.includes('గుంటూరు') || rawText.includes('गुंटूर')) return 'Guntur';
+  if (textLower.includes('warangal') || rawText.includes('వరంగల్') || rawText.includes('वारंगल')) return 'Warangal';
+  if (textLower.includes('kurnool') || rawText.includes('కర్నూలు')) return 'Kurnool';
+  if (textLower.includes('krishna') || rawText.includes('కృష్ణా')) return 'Krishna';
+  if (textLower.includes('khammam') || rawText.includes('ఖమ్మం')) return 'Khammam';
+  if (textLower.includes('indore') || rawText.includes('इन्दौर') || rawText.includes('इंदौर')) return 'Indore';
+  if (textLower.includes('vijayawada') || rawText.includes('విజయవాడ')) return 'Krishna';
+  if (textLower.includes('karimnagar')) return 'Karimnagar';
+  if (textLower.includes('nizamabad')) return 'Nizamabad';
+  return null;
+}
+
+function extractInputProduct(
+  textLower: string,
+  rawText: string
+): { itemName: string; category: InputCategory } | null {
+  if (textLower.includes('urea') || rawText.includes('యూరియా') || rawText.includes('यूरिया')) {
+    return { itemName: 'Urea', category: 'fertilizer' };
+  }
+  if (textLower.includes('dap') || rawText.includes('డిఎపి') || rawText.includes('डीएपी')) {
+    return { itemName: 'DAP', category: 'fertilizer' };
+  }
+  if (textLower.includes('potash') || textLower.includes('mop') || rawText.includes('పొటాష్') || rawText.includes('पोटाश')) {
+    return { itemName: 'Potash (MOP)', category: 'fertilizer' };
+  }
+  if (textLower.includes('npk') || textLower.includes('complex')) {
+    return { itemName: 'NPK Complex', category: 'fertilizer' };
+  }
+  if (textLower.includes('seed') || rawText.includes('విత్తన') || rawText.includes('बीज')) {
+    return { itemName: 'Seeds', category: 'seeds' };
+  }
+  if (textLower.includes('pesticide') || textLower.includes('neem') || rawText.includes('పురుగు మందు') || rawText.includes('కీటకనాశిని') || rawText.includes('कीटनाशक')) {
+    return { itemName: 'Pesticide', category: 'pesticide' };
+  }
+  return null;
+}
+
+function extractCostRupees(textLower: string, rawText: string): number | null {
+  const normalized = textLower.replace(/,/g, '');
+  const rsMatch =
+    normalized.match(/₹\s*(\d+)/) ||
+    normalized.match(/(\d+)\s*(rupees|rs|inr|రూపాయలు|రూ|रुपये|रु)/i) ||
+    normalized.match(/(?:for|at|spent|paid)\s*(\d{2,7})\b/i);
+  if (rsMatch) return parseInt(rsMatch[1], 10);
+
+  const rawRs = rawText.replace(/,/g, '').match(/(\d{2,7})\s*(రూపాయలు|రూ|रुपये)/);
+  if (rawRs) return parseInt(rawRs[1], 10);
+
+  return null;
+}
+
+function extractStandaloneNumber(textLower: string): number | null {
+  const m = textLower.replace(/,/g, '').match(/\b(\d+)\b/);
+  return m ? parseInt(m[1], 10) : null;
+}
+
+function isAffirmativeUtterance(textLower: string, rawText: string): boolean {
+  const clean = textLower.replace(/[!.,?]/g, '').trim();
+  return (
+    clean === 'yes' ||
+    textLower.includes('yes') ||
+    textLower.includes('confirm') ||
+    textLower.includes('correct') ||
+    textLower.includes('save') ||
+    textLower.includes('right') ||
+    textLower.includes('sure') ||
+    clean === 'ok' ||
+    clean === 'okay' ||
+    rawText.includes('అవును') ||
+    rawText.includes('సరే') ||
+    rawText.includes('హా') ||
+    rawText.includes('నమోదు') ||
+    rawText.includes('हाँ') ||
+    rawText.includes('सही') ||
+    rawText.includes('ठीक है')
+  );
+}
+
+function isNegativeUtterance(textLower: string, rawText: string): boolean {
+  const clean = textLower.replace(/[!.,?]/g, '').trim();
+  return (
+    clean === 'no' ||
+    textLower.includes('no') ||
+    textLower.includes('cancel') ||
+    textLower.includes('wrong') ||
+    textLower.includes("don't") ||
+    rawText.includes('వద్దు') ||
+    rawText.includes('కాదు') ||
+    rawText.includes('రద్దు') ||
+    rawText.includes('తప్పు') ||
+    rawText.includes('లేదు') ||
+    rawText.includes('नहीं') ||
+    rawText.includes('रद्द') ||
+    rawText.includes('गलत')
+  );
 }

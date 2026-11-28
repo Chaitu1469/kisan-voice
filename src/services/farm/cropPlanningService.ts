@@ -413,7 +413,8 @@ export class CropPlanningService {
     cropQuery: string,
     acres: number,
     variety?: string,
-    areaUnit: LandUnit = 'acres'
+    areaUnit: LandUnit = 'acres',
+    fieldId?: string
   ): CropPlan {
     let template = this.findTemplate(cropQuery);
     if (!template) {
@@ -471,6 +472,7 @@ export class CropPlanningService {
     return {
       id: `plan-${template.cropName.toLowerCase()}-${Date.now()}`,
       farmId: farmId || 'farm-primary',
+      fieldId,
       crop: template.cropName,
       variety: chosenVariety,
       area: calculatedArea,

@@ -7,20 +7,26 @@ import {
   Square,
   RotateCcw,
   ShieldCheck,
-  Globe,
-  WifiOff,
-  Sparkles,
   ChevronRight,
-  PhoneCall,
   Trash2,
   AlertTriangle,
-  Play
+  Send,
+  Tractor,
+  Package,
+  DollarSign,
+  CheckCircle2,
+  CloudUpload,
+  RefreshCw,
+  PanelRightOpen,
+  PanelRightClose
 } from 'lucide-react';
 import {
   AgriculturalRecord,
   AudioState,
   ConversationTurn,
-  LanguageCode
+  FarmSummary,
+  LanguageCode,
+  SyncStateSummary
 } from '../types';
 import { LiveVisualizer } from './LiveVisualizer';
 import { getLanguageInfo } from '../data/languages';
@@ -32,6 +38,8 @@ interface LiveConversationProps {
   liveInterimText: string;
   liveFinalText: string;
   isOffline: boolean;
+  farmSummary: FarmSummary | null;
+  syncState: SyncStateSummary;
   onToggleMute: () => void;
   onStopSpeaking: () => void;
   onReplayLastResponse: () => void;
@@ -40,6 +48,8 @@ interface LiveConversationProps {
   onEndConversation: () => void;
   onViewEvidence: (record: AgriculturalRecord) => void;
   onDirectAnswer: (text: string) => void;
+  onChangeLanguage: () => void;
+  onTriggerSync: () => void;
 }
 
 export const LiveConversation: React.FC<LiveConversationProps> = ({
@@ -49,6 +59,8 @@ export const LiveConversation: React.FC<LiveConversationProps> = ({
   liveInterimText,
   liveFinalText,
   isOffline,
+  farmSummary,
+  syncState,
   onToggleMute,
   onStopSpeaking,
   onReplayLastResponse,
@@ -56,10 +68,14 @@ export const LiveConversation: React.FC<LiveConversationProps> = ({
   onClearChat,
   onEndConversation,
   onViewEvidence,
-  onDirectAnswer
+  onDirectAnswer,
+  onChangeLanguage,
+  onTriggerSync
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const [textInput, setTextInput] = useState('');
+  const [showMobileFarmPanel, setShowMobileFarmPanel] = useState(false);
   const langInfo = getLanguageInfo(currentLanguage);
 
   useEffect(() => {
@@ -68,34 +84,72 @@ export const LiveConversation: React.FC<LiveConversationProps> = ({
     }
   }, [turns, liveInterimText, liveFinalText]);
 
-  // Find latest evidence record
   const latestTurnWithEvidence = [...turns].reverse().find((t) => t.retrievedEvidence);
   const latestEvidence = latestTurnWithEvidence?.retrievedEvidence;
+
+  const handleTextSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = textInput.trim();
+    if (!cleaned) return;
+    setTextInput('');
+    onDirectAnswer(cleaned);
+  };
+
+  const fertRemaining =
+    farmSummary?.inventoryStock
+      .filter((i) => i.category === 'fertilizer')
+      .reduce((sum, i) => sum + i.recordedStock, 0) ?? 0;
 
   return (
     <div className="fixed inset-0 z-40 bg-[#f7faf5] flex flex-col justify-between overflow-hidden">
       {/* Top Session Bar */}
-      <div className="bg-white/90 backdrop-blur-md border-b border-emerald-900/10 px-3 sm:px-4 py-2.5 flex items-center justify-between shadow-xs">
+      <div className="bg-white/95 backdrop-blur-md border-b border-emerald-900/10 px-3 sm:px-5 py-2.5 flex items-center justify-between shadow-xs gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <div className="h-2.5 w-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+          <div
+            className={`h-2.5 w-2.5 rounded-full shrink-0 ${
+              isOffline ? 'bg-amber-500' : 'bg-emerald-500 animate-pulse'
+            }`}
+          />
           <div className="min-w-0">
             <h2 className="text-xs sm:text-sm font-bold text-emerald-950 font-serif leading-tight truncate">
-              Kisan Voice — Live Conversation
+              Kisan Voice — Live Assistant
             </h2>
-            <div className="flex items-center gap-1.5 text-[10px] sm:text-[11px] text-stone-500 truncate">
-              <span className="font-semibold text-emerald-800">{langInfo.nativeName}</span>
+            <div className="flex items-center gap-1.5 text-[10px] sm:text-[11px] text-stone-600 truncate">
+              <button onClick={onChangeLanguage} className="font-bold text-emerald-800 hover:underline">
+                {langInfo.nativeName}
+              </button>
               <span>•</span>
-              <span className="truncate">{isOffline ? 'Offline Mode Active' : 'Real-Time Voice Assistant'}</span>
+              <span className="truncate font-medium">
+                {audioState.stateLabel === 'waiting_for_confirmation'
+                  ? 'Waiting for confirmation'
+                  : audioState.stateLabel === 'waiting_for_clarification'
+                  ? 'Waiting for clarification'
+                  : audioState.isSpeaking
+                  ? 'Speaking response'
+                  : audioState.isProcessing
+                  ? 'Understanding...'
+                  : isOffline
+                  ? 'Offline Local Mode'
+                  : 'Continuous Listening'}
+              </span>
             </div>
           </div>
         </div>
 
-        {/* Action Controls: Clear Chat & End Session */}
+        {/* Action Controls */}
         <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            onClick={() => setShowMobileFarmPanel(!showMobileFarmPanel)}
+            className="md:hidden p-1.5 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-semibold flex items-center gap-1"
+            title="Toggle Live Farm Summary"
+          >
+            {showMobileFarmPanel ? <PanelRightClose className="w-4 h-4" /> : <PanelRightOpen className="w-4 h-4" />}
+          </button>
+
           <button
             onClick={() => setShowClearConfirm(true)}
             className="p-1.5 sm:px-2.5 sm:py-1.5 rounded-xl text-stone-600 hover:text-red-700 hover:bg-red-50 border border-stone-200 hover:border-red-200 text-xs font-semibold transition flex items-center gap-1"
-            title="Clear conversation history and reset context"
+            title="Clear chat history (farm records are preserved)"
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Clear Chat</span>
@@ -106,21 +160,21 @@ export const LiveConversation: React.FC<LiveConversationProps> = ({
             className="px-3 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-bold text-xs border border-red-200 transition flex items-center gap-1 shadow-xs"
           >
             <Square className="w-3 h-3 fill-current" />
-            <span>End Session</span>
+            <span>End</span>
           </button>
         </div>
       </div>
 
       {/* Confirmation Modal for Clear Chat */}
       {showClearConfirm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fade-in">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
           <div className="bg-white rounded-2xl shadow-xl max-w-sm w-full p-5 border border-stone-200 space-y-4">
             <div className="flex items-center gap-2.5 text-amber-700">
               <AlertTriangle className="w-5 h-5 shrink-0" />
-              <h3 className="font-bold text-stone-900 text-sm">Clear Conversation?</h3>
+              <h3 className="font-bold text-stone-900 text-sm">Clear Chat Bubbles?</h3>
             </div>
             <p className="text-xs text-stone-600 leading-relaxed">
-              This will permanently delete all visible messages from the screen and device storage, and reset the current crop diagnostic context.
+              This clears only the chat transcript on screen. Your permanent farm profile, crop plans, purchases, inventory, and expenses remain safely stored on this device.
             </p>
             <div className="flex items-center justify-end gap-2 pt-1">
               <button
@@ -136,275 +190,348 @@ export const LiveConversation: React.FC<LiveConversationProps> = ({
                 }}
                 className="px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-xs"
               >
-                Yes, Clear Chat
+                Clear Chat
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Middle Scrollable Transcript & Dialog Area */}
-      <div
-        ref={scrollRef}
-        className="flex-1 overflow-y-auto p-3 sm:p-6 space-y-3.5 max-w-2xl w-full mx-auto"
-      >
-        {/* Intro notice if first turn */}
-        {turns.length === 0 && !liveInterimText && (
-          <div className="py-8 text-center space-y-2">
-            <div className="inline-flex p-3 rounded-full bg-emerald-100/60 text-emerald-800">
-              <Mic className="w-6 h-6 animate-pulse" />
-            </div>
-            <h3 className="font-bold text-emerald-950 text-base">
-              {currentLanguage === 'te'
-                ? 'నేను వింటున్నాను... మాట్లాడండి'
-                : currentLanguage === 'hi'
-                ? 'मैं सुन रहा हूँ... बोलिए'
-                : 'I am listening... Please speak naturally'}
-            </h3>
-            <p className="text-xs text-stone-600 max-w-md mx-auto leading-relaxed">
-              {currentLanguage === 'te'
-                ? 'మీరు "హలో", "నమస్కారం", "బాగున్నారా" అని సాధారణంగా మాట్లాడవచ్చు లేదా ప్రత్తి, వరి, మిరప వంటి పంటల సమస్యలను అడగవచ్చు.'
-                : currentLanguage === 'hi'
-                ? 'आप "नमस्ते", "हाय", "आप कैसे हैं" पूछ सकते हैं या फसलों के रोग और कीट की समस्या बता सकते हैं।'
-                : 'You can say "Hi", "Are you there?", "How are you?", or ask about yellow leaves, pests, and fertilizers.'}
-            </p>
-          </div>
-        )}
-
-        {/* Dialogue Turns */}
-        {turns.map((turn) => {
-          const isFarmer = turn.speaker === 'farmer';
-
-          return (
-            <div
-              key={turn.id}
-              className={`flex flex-col ${isFarmer ? 'items-end' : 'items-start'} animate-fade-in`}
-            >
-              <div className="text-[10px] font-semibold text-stone-500 mb-0.5 px-1">
-                {isFarmer ? 'Farmer (You)' : 'Kisan Voice Assistant'}
-              </div>
-
-              <div
-                className={`max-w-[88%] sm:max-w-[78%] rounded-2xl p-3.5 sm:p-4 shadow-xs text-xs sm:text-sm leading-relaxed ${
-                  isFarmer
-                    ? 'bg-emerald-800 text-white rounded-br-xs'
-                    : 'bg-white border border-emerald-900/10 text-emerald-950 rounded-bl-xs'
-                }`}
-              >
-                <p className="whitespace-pre-wrap">{turn.text}</p>
-
-                {/* Assistant Turn Footer with Replay Button & Evidence Link */}
-                {!isFarmer && (
-                  <div className="mt-2.5 pt-2 border-t border-emerald-900/10 flex items-center justify-between gap-2">
-                    {turn.retrievedEvidence ? (
-                      <span className="text-[10px] sm:text-[11px] font-bold text-emerald-800 flex items-center gap-1 truncate">
-                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                        <span className="truncate">{turn.retrievedEvidence.sourceOrg}</span>
-                      </span>
-                    ) : (
-                      <span className="text-[10px] text-stone-400 font-medium">Spoken response</span>
-                    )}
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {/* Individual Message Replay Button */}
-                      <button
-                        onClick={() => onReplaySpecificTurn(turn.text)}
-                        className="p-1 rounded-md text-emerald-700 hover:text-emerald-900 hover:bg-emerald-50 transition"
-                        title="Replay this answer aloud"
-                      >
-                        <Volume2 className="w-3.5 h-3.5" />
-                      </button>
-
-                      {turn.retrievedEvidence && (
-                        <button
-                          onClick={() => onViewEvidence(turn.retrievedEvidence!)}
-                          className="text-[10px] sm:text-[11px] font-bold text-emerald-700 hover:text-emerald-900 hover:underline flex items-center gap-0.5"
-                        >
-                          <span>Advisory</span>
-                          <ChevronRight className="w-3 h-3" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          );
-        })}
-
-        {/* Live In-Progress Transcribing Speech Bubble */}
-        {(liveInterimText || liveFinalText) && (
-          <div className="flex flex-col items-end animate-fade-in">
-            <div className="text-[10px] font-semibold text-emerald-700 mb-0.5 px-1 flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
-              Transcribing farmer voice...
-            </div>
-            <div className="max-w-[88%] sm:max-w-[78%] rounded-2xl p-3.5 bg-emerald-700/90 text-white rounded-br-xs shadow-md border border-emerald-600 text-xs sm:text-sm">
-              <p className="italic">
-                {liveFinalText} <span className="opacity-75">{liveInterimText}</span>
-              </p>
-            </div>
-          </div>
-        )}
-
-        {/* Processing State Indicator */}
-        {audioState.isProcessing && (
-          <div className="flex items-center gap-2 text-stone-500 text-xs italic py-1 px-1">
-            <div className="flex gap-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-bounce" />
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-bounce [animation-delay:0.2s]" />
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-bounce [animation-delay:0.4s]" />
-            </div>
-            <span>Consulting agricultural knowledge base...</span>
-          </div>
-        )}
-
-        {/* Error notification banner if any */}
-        {audioState.errorMessage && (
-          <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs flex items-center justify-between gap-2">
-            <span>{audioState.errorMessage}</span>
-            <button
-              onClick={onReplayLastResponse}
-              className="px-2.5 py-1 bg-red-600 text-white font-bold rounded-lg text-[10px] shrink-0"
-            >
-              Replay Audio
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Persistent Agricultural Evidence Banner */}
-      {latestEvidence && (
-        <div className="max-w-2xl w-full mx-auto px-3 sm:px-4 pb-1">
-          <button
-            onClick={() => onViewEvidence(latestEvidence)}
-            className="w-full p-2 sm:p-2.5 px-3 sm:px-4 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-950 text-xs font-semibold flex items-center justify-between shadow-xs transition"
-          >
-            <div className="flex items-center gap-2 truncate">
-              <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+      {/* Main Responsive Split Workspace: Mobile Single Column, Tablet Hybrid, Desktop Wide Two-Pane */}
+      <div className="flex-1 flex flex-col md:grid md:grid-cols-12 overflow-hidden">
+        {/* Conversation Transcript + Audio Controls Column */}
+        <div className="flex-1 md:col-span-7 lg:col-span-8 flex flex-col overflow-hidden">
+          {/* Honest Voice Engine Limitation Notice (Never pretends offline ASR works) */}
+          {(audioState.sttStatusMessage || audioState.ttsStatusMessage) && (
+            <div className="bg-amber-50 border-b border-amber-200 px-3 sm:px-5 py-1.5 text-[11px] text-amber-900 flex items-center gap-2">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
               <span className="truncate">
-                Verified: <strong>{latestEvidence.crop} — {latestEvidence.problemName.en}</strong>
+                {audioState.sttStatusMessage || audioState.ttsStatusMessage}
               </span>
             </div>
-            <span className="text-emerald-800 font-bold shrink-0 text-xs">Open Advisory →</span>
-          </button>
+          )}
+
+          {/* Scrollable Transcript */}
+          <div
+            ref={scrollRef}
+            className="flex-1 overflow-y-auto p-3 sm:p-5 space-y-3.5 max-w-3xl w-full mx-auto"
+          >
+            {turns.length === 0 && !liveInterimText && (
+              <div className="py-8 text-center space-y-2">
+                <div className="inline-flex p-3 rounded-full bg-emerald-100/60 text-emerald-800">
+                  <Mic className="w-6 h-6 animate-pulse" />
+                </div>
+                <h3 className="font-bold text-emerald-950 text-base">
+                  {currentLanguage === 'te'
+                    ? 'నేను వింటున్నాను... మాట్లాడండి'
+                    : currentLanguage === 'hi'
+                    ? 'मैं सुन रहा हूँ... बोलिए'
+                    : 'I am listening... Speak naturally'}
+                </h3>
+                <p className="text-xs text-stone-600 max-w-md mx-auto leading-relaxed">
+                  {currentLanguage === 'te'
+                    ? 'మీ పొలం విస్తీర్ణం, పంట ప్రణాళిక, ఎరువుల కొనుగోలు, వాడకం, ఖర్చులు లేదా వాతావరణం గురించి మాట్లాడండి.'
+                    : currentLanguage === 'hi'
+                    ? 'अपनी जमीन, फसल योजना, खाद-बीज खरीद, उपयोग, खर्च या मौसम के बारे में बोलें।'
+                    : 'Speak about your land, crop plans, purchases, fertilizer usage, stock, expenses, harvest, or weather.'}
+                </p>
+              </div>
+            )}
+
+            {turns.map((turn) => {
+              const isFarmer = turn.speaker === 'farmer';
+              return (
+                <div
+                  key={turn.id}
+                  className={`flex flex-col ${isFarmer ? 'items-end' : 'items-start'}`}
+                >
+                  <div className="text-[10px] font-semibold text-stone-500 mb-0.5 px-1">
+                    {isFarmer ? 'Farmer (You)' : 'Kisan Voice Assistant'}
+                  </div>
+                  <div
+                    className={`max-w-[90%] sm:max-w-[80%] rounded-2xl p-3.5 shadow-xs text-xs sm:text-sm leading-relaxed ${
+                      isFarmer
+                        ? 'bg-emerald-800 text-white rounded-br-xs'
+                        : 'bg-white border border-emerald-900/10 text-emerald-950 rounded-bl-xs'
+                    }`}
+                  >
+                    <p className="whitespace-pre-wrap">{turn.text}</p>
+                    {!isFarmer && (
+                      <div className="mt-2 pt-1.5 border-t border-emerald-900/10 flex items-center justify-between gap-2">
+                        {turn.retrievedEvidence ? (
+                          <span className="text-[10px] font-bold text-emerald-800 flex items-center gap-1 truncate">
+                            <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                            <span className="truncate">{turn.retrievedEvidence.sourceOrg}</span>
+                          </span>
+                        ) : (
+                          <span className="text-[10px] text-stone-400 font-medium">Voice & text</span>
+                        )}
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            onClick={() => onReplaySpecificTurn(turn.text)}
+                            className="p-1 rounded-md text-emerald-700 hover:bg-emerald-50 transition"
+                            title="Replay aloud"
+                          >
+                            <Volume2 className="w-3.5 h-3.5" />
+                          </button>
+                          {turn.retrievedEvidence && (
+                            <button
+                              onClick={() => onViewEvidence(turn.retrievedEvidence!)}
+                              className="text-[10px] font-bold text-emerald-700 hover:underline flex items-center gap-0.5"
+                            >
+                              <span>Advisory</span>
+                              <ChevronRight className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+
+            {(liveInterimText || liveFinalText) && (
+              <div className="flex flex-col items-end">
+                <div className="text-[10px] font-semibold text-emerald-700 mb-0.5 px-1 flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
+                  Listening...
+                </div>
+                <div className="max-w-[90%] sm:max-w-[80%] rounded-2xl p-3 bg-emerald-700/90 text-white rounded-br-xs shadow-md text-xs sm:text-sm">
+                  <p className="italic">
+                    {liveFinalText} <span className="opacity-75">{liveInterimText}</span>
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {audioState.isProcessing && (
+              <div className="flex items-center gap-2 text-stone-500 text-xs italic py-1 px-1">
+                <div className="flex gap-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-bounce" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-bounce [animation-delay:0.2s]" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-bounce [animation-delay:0.4s]" />
+                </div>
+                <span>Understanding & updating farm records...</span>
+              </div>
+            )}
+
+            {audioState.errorMessage && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs flex items-center justify-between gap-2">
+                <span>{audioState.errorMessage}</span>
+              </div>
+            )}
+          </div>
+
+          {latestEvidence && (
+            <div className="max-w-3xl w-full mx-auto px-3 sm:px-5 pb-1.5">
+              <button
+                onClick={() => onViewEvidence(latestEvidence)}
+                className="w-full p-2 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-950 text-xs font-semibold flex items-center justify-between shadow-xs transition"
+              >
+                <div className="flex items-center gap-2 truncate">
+                  <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+                  <span className="truncate">
+                    Verified: <strong>{latestEvidence.crop} — {latestEvidence.problemName.en}</strong>
+                  </span>
+                </div>
+                <span className="text-emerald-800 font-bold shrink-0 text-xs">Advisory →</span>
+              </button>
+            </div>
+          )}
+
+          {/* Bottom Voice Controls + Text Fallback */}
+          <div className="bg-white/95 backdrop-blur-md border-t border-emerald-900/10 p-3 sm:p-4 shadow-lg">
+            <div className="max-w-xl mx-auto flex flex-col items-center gap-2.5">
+              <LiveVisualizer
+                audioLevel={audioState.audioLevel}
+                isListening={audioState.isListening}
+                isSpeaking={audioState.isSpeaking}
+                speechDetected={audioState.speechDetected}
+                isMuted={audioState.isMuted}
+              />
+
+              {/* Voice Controls */}
+              <div className="flex items-center gap-3">
+                <button
+                  onClick={onToggleMute}
+                  className={`p-3 rounded-full transition shadow-xs border ${
+                    audioState.isMuted
+                      ? 'bg-amber-100 text-amber-900 border-amber-300'
+                      : 'bg-stone-100 hover:bg-stone-200 text-stone-700 border-stone-200'
+                  }`}
+                  title={audioState.isMuted ? 'Unmute Microphone' : 'Mute Microphone'}
+                >
+                  {audioState.isMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+                </button>
+
+                <button
+                  onClick={onStopSpeaking}
+                  disabled={!audioState.isSpeaking}
+                  className={`px-4 py-2.5 rounded-full font-bold text-xs transition flex items-center gap-1.5 shadow-xs border ${
+                    audioState.isSpeaking
+                      ? 'bg-amber-500 hover:bg-amber-600 text-white border-amber-600 animate-pulse'
+                      : 'bg-stone-100 text-stone-400 border-stone-200 cursor-not-allowed'
+                  }`}
+                >
+                  <VolumeX className="w-4 h-4" />
+                  <span>Stop Speaking</span>
+                </button>
+
+                <button
+                  onClick={onReplayLastResponse}
+                  disabled={turns.length === 0}
+                  className="p-3 rounded-full bg-stone-100 hover:bg-stone-200 text-stone-700 border border-stone-200 transition shadow-xs disabled:opacity-40"
+                  title="Replay last spoken response"
+                >
+                  <RotateCcw className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Text Input Fallback Bar (Critical for Offline / Unsupported Browsers / Quiet Areas) */}
+              <form onSubmit={handleTextSubmit} className="w-full flex items-center gap-2">
+                <input
+                  type="text"
+                  value={textInput}
+                  onChange={(e) => setTextInput(e.target.value)}
+                  placeholder={
+                    currentLanguage === 'te'
+                      ? 'ఇక్కడ టైప్ చేసి పంపవచ్చు (ఆఫ్‌లైన్ లో కూడా పనిచేస్తుంది)...'
+                      : currentLanguage === 'hi'
+                      ? 'यहाँ लिखकर भी पूछ सकते हैं (ऑफलाइन भी काम करता है)...'
+                      : 'Type a farm command or message (works offline too)...'
+                  }
+                  className="flex-1 px-3.5 py-2.5 rounded-xl bg-stone-50 border border-stone-300 focus:border-emerald-600 focus:outline-none text-xs sm:text-sm text-emerald-950"
+                />
+                <button
+                  type="submit"
+                  className="px-4 py-2.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs shrink-0"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Send</span>
+                </button>
+              </form>
+            </div>
+          </div>
         </div>
-      )}
 
-      {/* Bottom Audio Interaction Panel */}
-      <div className="bg-white/95 backdrop-blur-md border-t border-emerald-900/10 p-3 sm:p-4 pb-5 sm:pb-6 shadow-xl">
-        <div className="max-w-md mx-auto flex flex-col items-center">
-          {/* Real Audio Visualizer */}
-          <LiveVisualizer
-            audioLevel={audioState.audioLevel}
-            isListening={audioState.isListening}
-            isSpeaking={audioState.isSpeaking}
-            speechDetected={audioState.speechDetected}
-            isMuted={audioState.isMuted}
-          />
-
-          {/* Voice Controls: Mute, Barge-In Stop Speaking, Replay */}
-          <div className="flex items-center gap-3 sm:gap-4 mt-1">
-            {/* Mute Button */}
+        {/* Tablet Hybrid & Desktop Live Farm Intelligence Side Panel */}
+        <aside
+          className={`${
+            showMobileFarmPanel ? 'fixed inset-x-0 bottom-0 top-14 z-50 bg-white flex' : 'hidden'
+          } md:flex md:col-span-5 lg:col-span-4 border-l border-emerald-900/10 bg-white/95 flex-col overflow-y-auto p-4 space-y-4`}
+        >
+          <div className="flex items-center justify-between border-b border-stone-200 pb-2.5">
+            <div className="flex items-center gap-2">
+              <Tractor className="w-4 h-4 text-emerald-800" />
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-emerald-950">
+                Live Farm Context
+              </h3>
+            </div>
             <button
-              onClick={onToggleMute}
-              className={`p-3 rounded-full transition shadow-xs border ${
-                audioState.isMuted
-                  ? 'bg-amber-100 text-amber-900 border-amber-300'
-                  : 'bg-stone-100 hover:bg-stone-200 text-stone-700 border-stone-200'
-              }`}
-              title={audioState.isMuted ? 'Unmute Microphone' : 'Mute Microphone'}
+              onClick={onTriggerSync}
+              className="flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-full border border-stone-200 hover:bg-stone-50 text-stone-700"
             >
-              {audioState.isMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
-            </button>
-
-            {/* Stop Speaking / Barge-In Manual Override */}
-            <button
-              onClick={onStopSpeaking}
-              disabled={!audioState.isSpeaking}
-              className={`px-4 py-2.5 rounded-full font-bold text-xs transition flex items-center gap-1.5 shadow-xs border ${
-                audioState.isSpeaking
-                  ? 'bg-amber-500 hover:bg-amber-600 text-white border-amber-600 animate-pulse'
-                  : 'bg-stone-100 text-stone-400 border-stone-200 cursor-not-allowed'
-              }`}
-              title="Stop assistant speech immediately (Barge-in)"
-            >
-              <VolumeX className="w-4 h-4" />
-              <span>Stop Speaking</span>
-            </button>
-
-            {/* Replay Last Response */}
-            <button
-              onClick={onReplayLastResponse}
-              disabled={turns.length === 0}
-              className="p-3 rounded-full bg-stone-100 hover:bg-stone-200 text-stone-700 border border-stone-200 transition shadow-xs disabled:opacity-40 disabled:cursor-not-allowed"
-              title="Replay last spoken response"
-            >
-              <RotateCcw className="w-5 h-5" />
+              {syncState.isSyncing ? (
+                <RefreshCw className="w-3 h-3 animate-spin text-blue-600" />
+              ) : syncState.globalStatus === 'synchronized' ? (
+                <CheckCircle2 className="w-3 h-3 text-emerald-700" />
+              ) : (
+                <CloudUpload className="w-3 h-3 text-amber-700" />
+              )}
+              <span className="capitalize">{syncState.globalStatus.replace(/_/g, ' ')}</span>
             </button>
           </div>
 
-          {/* Quick Context & Conversational Test Chips */}
-          <div className="flex flex-wrap justify-center gap-1.5 mt-2.5 pt-2 border-t border-stone-200/60 w-full max-h-24 overflow-y-auto">
-            <span className="text-[10px] text-stone-500 w-full text-center">
-              Natural continuous voice active — or tap to test:
-            </span>
-            <button
-              onClick={() => onDirectAnswer(currentLanguage === 'te' ? 'నాకు 2 ఎకరాల పొలం ఉంది' : currentLanguage === 'hi' ? 'मेरे पास 2 एकड़ जमीन है' : 'I have 2 acres of land')}
-              className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[11px] font-semibold text-emerald-800 border border-emerald-200"
-            >
-              "{currentLanguage === 'te' ? '2 ఎకరాల పొలం' : currentLanguage === 'hi' ? '2 एकड़ जमीन' : '2 Acres Farm'}"
-            </button>
-            <button
-              onClick={() => onDirectAnswer(currentLanguage === 'te' ? 'నేను మిరప సాగు చేయాలనుకుంటున్నాను' : currentLanguage === 'hi' ? 'मैं मिर्च की खेती करना चाहता हूँ' : 'I want to cultivate chilli')}
-              className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[11px] font-semibold text-emerald-800 border border-emerald-200"
-            >
-              "{currentLanguage === 'te' ? 'మిరప సాగు ప్లాన్' : currentLanguage === 'hi' ? 'मिर्च योजना' : 'Chilli Plan'}"
-            </button>
-            <button
-              onClick={() => onDirectAnswer(currentLanguage === 'te' ? 'నాకు ఎంత విత్తనం అవసరం?' : currentLanguage === 'hi' ? 'मुझे कितने बीज की आवश्यकता है?' : 'How much seed do I need?')}
-              className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[11px] font-semibold text-emerald-800 border border-emerald-200"
-            >
-              "{currentLanguage === 'te' ? 'విత్తనం ఎంత?' : currentLanguage === 'hi' ? 'बीज कितना?' : 'Seed Need?'}"
-            </button>
-            <button
-              onClick={() => onDirectAnswer(currentLanguage === 'te' ? 'ఈరోజు నేను 2500 రూపాయలకు 5 కిలోల విత్తనాలు కొన్నాను' : currentLanguage === 'hi' ? 'मैंने आज 2500 रुपये में 5 किलो बीज खरीदा' : 'I purchased 5 kg seeds for 2500 today')}
-              className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[11px] font-semibold text-emerald-800 border border-emerald-200"
-            >
-              "{currentLanguage === 'te' ? 'విత్తనాల కొనుగోలు' : currentLanguage === 'hi' ? 'बीज खरीद' : 'Log Purchase'}"
-            </button>
-            <button
-              onClick={() => onDirectAnswer(currentLanguage === 'te' ? 'ఈరోజు 3 కిలోల ఎరువు వేశాను' : currentLanguage === 'hi' ? 'आज 3 किलो खाद डाली' : 'Today I applied 3 kg fertilizer')}
-              className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[11px] font-semibold text-emerald-800 border border-emerald-200"
-            >
-              "{currentLanguage === 'te' ? '3 కిలోల ఎరువు వేసాను' : currentLanguage === 'hi' ? '3 किलो खाद' : 'Applied 3kg'}"
-            </button>
-            <button
-              onClick={() => onDirectAnswer(currentLanguage === 'te' ? 'ఎరువు ఎంత మిగిలి ఉంది?' : currentLanguage === 'hi' ? 'कितनी खाद बची है?' : 'How much fertilizer is remaining?')}
-              className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-[11px] font-semibold text-amber-800 border border-amber-200"
-            >
-              "{currentLanguage === 'te' ? 'ఎరువు నిల్వ ఎంత?' : currentLanguage === 'hi' ? 'खाद स्टॉक' : 'Stock Left?'}"
-            </button>
-            <button
-              onClick={() => onDirectAnswer(currentLanguage === 'te' ? 'నేను ఎంత డబ్బు ఖర్చు చేశాను?' : currentLanguage === 'hi' ? 'मैंने कितना पैसा खर्च किया?' : 'How much money have I spent?')}
-              className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-[11px] font-semibold text-amber-800 border border-amber-200"
-            >
-              "{currentLanguage === 'te' ? 'ఖర్చులు ఎంత?' : currentLanguage === 'hi' ? 'कुल खर्च' : 'Expenses?'}"
-            </button>
-            <button
-              onClick={() => onDirectAnswer(currentLanguage === 'te' ? 'తర్వాత నేను ఏం చేయాలి?' : currentLanguage === 'hi' ? 'आगे मुझे क्या करना चाहिए?' : 'What should I do next?')}
-              className="px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-[11px] font-semibold text-teal-800 border border-teal-200"
-            >
-              "{currentLanguage === 'te' ? 'తర్వాత ఏం చేయాలి?' : currentLanguage === 'hi' ? 'आगे क्या करें?' : 'Next Step?'}"
-            </button>
-            <button
-              onClick={() => onDirectAnswer(currentLanguage === 'te' ? 'నమస్కారం' : currentLanguage === 'hi' ? 'नमस्ते' : 'Hi')}
-              className="px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-stone-200 text-[11px] font-semibold text-stone-700 border border-stone-200"
-            >
-              "{currentLanguage === 'te' ? 'నమస్కారం' : currentLanguage === 'hi' ? 'नमस्ते' : 'Hi'}"
-            </button>
+          {/* Metrics Grid */}
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="p-3 rounded-xl bg-emerald-50/80 border border-emerald-200/70">
+              <span className="text-[10px] text-emerald-800 font-bold uppercase block">Land & Crops</span>
+              <div className="text-base font-black text-emerald-950 mt-0.5">
+                {farmSummary?.totalLandAcres ?? 0} Acres
+              </div>
+              <span className="text-[10px] text-stone-600 truncate block">
+                {farmSummary && farmSummary.cropsPlanted.length > 0
+                  ? farmSummary.cropsPlanted.join(', ')
+                  : 'No crop set'}
+              </span>
+            </div>
+
+            <div className="p-3 rounded-xl bg-rose-50/80 border border-rose-200/70">
+              <span className="text-[10px] text-rose-800 font-bold uppercase block">Finances</span>
+              <div className="text-base font-black text-rose-950 mt-0.5 flex items-center gap-1">
+                <DollarSign className="w-3.5 h-3.5" />
+                {farmSummary?.totalExpenditure ?? 0}
+              </div>
+              <span className="text-[10px] text-stone-600 block">
+                Rev: ₹{farmSummary?.totalRevenue ?? 0}
+              </span>
+            </div>
           </div>
-        </div>
+
+          {/* Inventory Stock Mini-Ledger */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-[11px] font-bold text-stone-700 uppercase">
+              <span className="flex items-center gap-1">
+                <Package className="w-3.5 h-3.5 text-emerald-700" /> Recorded Inventory
+              </span>
+              <span className="text-emerald-800">Fert: {fertRemaining} kg</span>
+            </div>
+            {farmSummary && farmSummary.inventoryStock.length > 0 ? (
+              <div className="space-y-1.5">
+                {farmSummary.inventoryStock.map((item, idx) => (
+                  <div
+                    key={item.id || idx}
+                    className="p-2.5 rounded-xl bg-stone-50 border border-stone-200 flex items-center justify-between text-xs"
+                  >
+                    <div>
+                      <span className="font-bold text-emerald-950">{item.itemName}</span>
+                      <span className="text-[10px] text-stone-500 block">
+                        Used: {item.usedQuantity} {item.unit}
+                      </span>
+                    </div>
+                    <span className="font-black text-emerald-800">
+                      {item.recordedStock} {item.unit}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="p-3 rounded-xl bg-stone-50 border border-stone-200 text-[11px] text-stone-500 italic">
+                No inventory entries recorded yet.
+              </div>
+            )}
+          </div>
+
+          {/* Recent Farm Diary Entries */}
+          <div className="space-y-2">
+            <span className="text-[11px] font-bold text-stone-700 uppercase block">Recent Diary</span>
+            {farmSummary && farmSummary.recentActivities.length > 0 ? (
+              <div className="space-y-1.5">
+                {farmSummary.recentActivities.slice(0, 4).map((act) => (
+                  <div key={act.id} className="p-2 rounded-xl bg-[#f7faf5] border border-emerald-900/10 text-[11px]">
+                    <span className="font-bold text-emerald-900 capitalize">{act.activityType.replace('_', ' ')}</span>
+                    <span className="text-stone-600"> — {act.crop} ({act.date})</span>
+                    {act.notes && <p className="text-[10px] text-stone-500 truncate">{act.notes}</p>}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="p-3 rounded-xl bg-stone-50 border border-stone-200 text-[11px] text-stone-500 italic">
+                No farm activities logged yet.
+              </div>
+            )}
+          </div>
+
+          {showMobileFarmPanel && (
+            <button
+              onClick={() => setShowMobileFarmPanel(false)}
+              className="md:hidden w-full py-2.5 rounded-xl bg-emerald-800 text-white font-bold text-xs"
+            >
+              Back to Conversation
+            </button>
+          )}
+        </aside>
       </div>
     </div>
   );
