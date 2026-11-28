@@ -113,6 +113,19 @@ export class SyncManager {
       return { synced: 0, conflicts: 0, failed: 0 };
     }
 
+    const entityOrder: Record<PendingSyncOperation['entityType'], number> = {
+      farmer_profile: 1,
+      farm: 2,
+      field: 3,
+      crop_plan: 4,
+      purchase: 5,
+      activity: 6,
+      harvest: 6,
+      sale: 6,
+      crop_observation: 6,
+      inventory: 7
+    };
+
     const allOps = (await offlineDatabase.pending_operations.toArray()) as PendingSyncOperation[];
     const now = Date.now();
     const eligibleOps = allOps
@@ -122,7 +135,11 @@ export class SyncManager {
           op.status !== 'conflict' &&
           (force || (op.nextRetryAt || 0) <= now)
       )
-      .sort((a, b) => a.createdAt - b.createdAt);
+      .sort((a, b) => {
+        const orderDiff = (entityOrder[a.entityType] || 99) - (entityOrder[b.entityType] || 99);
+        if (orderDiff !== 0) return orderDiff;
+        return a.createdAt - b.createdAt;
+      });
 
     if (eligibleOps.length === 0) {
       await this.notify();

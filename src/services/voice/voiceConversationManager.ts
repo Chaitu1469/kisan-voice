@@ -28,6 +28,7 @@ export class VoiceConversationManager {
   private isMuted: boolean = false;
   private currentLanguage: LanguageCode = 'te';
   private settlingTimer: number | null = null;
+  private vadDecayTimer: number | null = null;
   private callbacks: VoiceManagerCallbacks;
 
   private currentAudioState: AudioState = {
@@ -43,7 +44,8 @@ export class VoiceConversationManager {
     voiceInputAvailable: true,
     voiceOutputAvailable: true,
     sttStatusMessage: null,
-    ttsStatusMessage: null
+    ttsStatusMessage: null,
+    ttsStatus: 'Online TTS available'
   };
 
   constructor(callbacks: VoiceManagerCallbacks, initialLang: LanguageCode = 'te') {
@@ -53,7 +55,14 @@ export class VoiceConversationManager {
     this.speechRecognition = new SpeechRecognitionService();
     this.speechSynthesis = new SpeechSynthesisService();
     this.speechSynthesis.setStatusListener((ttsStatus) => {
-      this.patchAudioState({ ttsStatusMessage: ttsStatus });
+      const isFailureOrUnavailable =
+        ttsStatus === 'TTS provider unavailable' ||
+        ttsStatus === 'Offline voice unavailable' ||
+        ttsStatus === 'Speech failed';
+      this.patchAudioState({
+        ttsStatus,
+        ttsStatusMessage: isFailureOrUnavailable ? ttsStatus : null
+      });
     });
   }
 
@@ -91,7 +100,7 @@ export class VoiceConversationManager {
       sttMsg = 'Offline mode: Browser microphone ASR needs internet. Use text input or quick commands.';
     }
 
-    let ttsMsg: string | null = ttsStatus;
+    let ttsMsg: string | null = null;
     if (!ttsSupported) {
       ttsMsg = conn.isOnline
         ? 'TTS provider unavailable. Text responses work normally.'
@@ -102,8 +111,22 @@ export class VoiceConversationManager {
       voiceInputAvailable: sttSupported,
       voiceOutputAvailable: ttsSupported,
       sttStatusMessage: sttMsg,
+      ttsStatus: ttsStatus,
       ttsStatusMessage: ttsMsg
     });
+
+    // Keep voice state machine honest when connectivity changes mid-session
+    if (this.isSessionActive && !this.isProcessingTurn && !this.speechSynthesis.isSpeaking()) {
+      if (!conn.isOnline && this.masterState !== 'OFFLINE' && this.masterState !== 'ERROR') {
+        this.speechRecognition.pauseRecognition('connectivity_offline');
+        this.transitionState('OFFLINE', 'internet_disconnected');
+      } else if (conn.isOnline && this.masterState === 'OFFLINE') {
+        this.transitionState('LISTENING', 'internet_restored');
+        if (this.speechRecognition.isSupported() && !this.isMuted) {
+          this.speechRecognition.resumeRecognition('internet_restored');
+        }
+      }
+    }
   }
 
   private patchAudioState(patch: Partial<AudioState>): void {
@@ -141,6 +164,7 @@ export class VoiceConversationManager {
 
     const isListening =
       nextState === 'LISTENING' ||
+      nextState === 'SPEECH_DETECTED' ||
       nextState === 'WAITING_FOR_CONFIRMATION' ||
       nextState === 'WAITING_FOR_CLARIFICATION';
 
@@ -176,6 +200,12 @@ export class VoiceConversationManager {
         () => {
           if (this.masterState === 'LISTENING') {
             this.transitionState('SPEECH_DETECTED', 'vad_energy_detected');
+            if (this.vadDecayTimer) window.clearTimeout(this.vadDecayTimer);
+            this.vadDecayTimer = window.setTimeout(() => {
+              if (this.isSessionActive && this.masterState === 'SPEECH_DETECTED' && !this.isProcessingTurn) {
+                this.transitionState('LISTENING', 'vad_silence_decay');
+              }
+            }, 3200);
           }
         },
         (disconnectReason) => {
@@ -205,13 +235,30 @@ export class VoiceConversationManager {
           const st = this.masterState;
           if (
             st === 'LISTENING' ||
+            st === 'SPEECH_DETECTED' ||
             st === 'WAITING_FOR_CONFIRMATION' ||
             st === 'WAITING_FOR_CLARIFICATION'
           ) {
             this.callbacks.onTranscriptUpdate(interim, finalSoFar);
           }
         },
-        onTurnComplete: async (fullText) => {
+        onFinalizingTranscript: () => {
+          if (this.vadDecayTimer) {
+            window.clearTimeout(this.vadDecayTimer);
+            this.vadDecayTimer = null;
+          }
+          if (this.masterState === 'SPEECH_DETECTED' || this.masterState === 'LISTENING') {
+            this.transitionState('FINALIZING_TRANSCRIPT', 'silence_threshold_reached');
+          }
+        },
+        onTurnComplete: async (fullText, confidence) => {
+          if (typeof confidence === 'number' && confidence > 0 && confidence < 0.52) {
+            this.patchAudioState({
+              sttStatusMessage: `Low speech confidence (${Math.round(confidence * 100)}%). Use "Correct transcript" if needed.`
+            });
+          } else {
+            this.patchAudioState({ sttStatusMessage: null });
+          }
           await this.handleFarmerInput(fullText);
         },
         onError: (errMsg, isFatal) => {
@@ -225,6 +272,7 @@ export class VoiceConversationManager {
         onStateChange: (subState) => {
           if (
             this.masterState === 'LISTENING' ||
+            this.masterState === 'SPEECH_DETECTED' ||
             this.masterState === 'WAITING_FOR_CONFIRMATION' ||
             this.masterState === 'WAITING_FOR_CLARIFICATION'
           ) {
@@ -236,7 +284,11 @@ export class VoiceConversationManager {
       });
     }
 
-    this.transitionState('LISTENING', 'audio_pipeline_ready');
+    if (conn.isOnline) {
+      this.transitionState('LISTENING', 'audio_pipeline_ready');
+    } else {
+      this.transitionState('OFFLINE', 'started_offline_local_mode');
+    }
   }
 
   public async handleFarmerInput(text: string): Promise<void> {
@@ -312,25 +364,36 @@ export class VoiceConversationManager {
           window.clearTimeout(this.settlingTimer);
           this.settlingTimer = null;
         }
-        if (this.isSessionActive && !this.isMuted) {
-          this.audioManager.setMicrophoneEnabled(true);
+        const targetNext = connectivityService.getState().isOnline ? nextListeningState : 'OFFLINE';
+        if (this.isSessionActive) {
           this.transitionState('INTERRUPTED', 'tts_interrupted');
           setTimeout(() => {
-            if (this.isSessionActive && !this.isMuted) {
-              this.transitionState(nextListeningState, 'interrupted_then_resumed');
-              this.speechRecognition.resumeRecognition('interrupted');
+            if (!this.isSessionActive) return;
+            if (!this.isMuted && targetNext !== 'OFFLINE') {
+              this.audioManager.setMicrophoneEnabled(true);
+              this.transitionState(targetNext, 'interrupted_then_resumed');
+              if (this.speechRecognition.isSupported() && connectivityService.getState().isOnline) {
+                this.speechRecognition.resumeRecognition('interrupted');
+              }
+            } else {
+              this.transitionState(targetNext, 'interrupted_then_settled');
             }
-          }, 300);
+          }, 250);
         }
       },
       onError: (errMsg) => {
-        // TTS failed — still re-enable mic so conversation can continue via text
+        // TTS failed — still return cleanly so conversation can continue via text
+        const targetNext = connectivityService.getState().isOnline ? nextListeningState : 'OFFLINE';
         this.patchAudioState({ ttsStatusMessage: errMsg, voiceOutputAvailable: false });
         if (this.isSessionActive) {
-          this.audioManager.setMicrophoneEnabled(true);
-          this.transitionState(nextListeningState, 'tts_error_fallthrough');
-          if (this.speechRecognition.isSupported() && connectivityService.getState().isOnline) {
-            this.speechRecognition.resumeRecognition('tts_error_fallthrough');
+          if (targetNext !== 'OFFLINE' && !this.isMuted) {
+            this.audioManager.setMicrophoneEnabled(true);
+            this.transitionState(targetNext, 'tts_error_fallthrough');
+            if (this.speechRecognition.isSupported() && connectivityService.getState().isOnline) {
+              this.speechRecognition.resumeRecognition('tts_error_fallthrough');
+            }
+          } else {
+            this.transitionState(targetNext, 'tts_error_offline_fallthrough');
           }
         }
       }
@@ -342,13 +405,18 @@ export class VoiceConversationManager {
       window.clearTimeout(this.settlingTimer);
       this.settlingTimer = null;
     }
+    const wasSpeaking = this.speechSynthesis.isSpeaking();
     this.speechSynthesis.cancel();
-    if (!this.isMuted) {
-      this.audioManager.setMicrophoneEnabled(true);
-      this.transitionState('LISTENING', 'manual_stop_speaking');
-      this.speechRecognition.resumeRecognition('manual_stop_speaking');
-    } else {
-      this.transitionState('LISTENING', 'manual_stop_speaking_muted');
+    // onInterrupted handles transition -> INTERRUPTED -> LISTENING when wasSpeaking was true
+    if (!wasSpeaking && this.isSessionActive) {
+      const targetNext = connectivityService.getState().isOnline ? 'LISTENING' : 'OFFLINE';
+      if (!this.isMuted && targetNext === 'LISTENING') {
+        this.audioManager.setMicrophoneEnabled(true);
+        this.transitionState('LISTENING', 'manual_stop_speaking');
+        this.speechRecognition.resumeRecognition('manual_stop_speaking');
+      } else {
+        this.transitionState(targetNext, 'manual_stop_speaking_settled');
+      }
     }
   }
 
@@ -386,6 +454,10 @@ export class VoiceConversationManager {
     if (this.settlingTimer) {
       window.clearTimeout(this.settlingTimer);
       this.settlingTimer = null;
+    }
+    if (this.vadDecayTimer) {
+      window.clearTimeout(this.vadDecayTimer);
+      this.vadDecayTimer = null;
     }
     this.isSessionActive = false;
     this.isProcessingTurn = false;

@@ -180,10 +180,16 @@ try {
   assert.ok(chilliInv, 'Chilli Seeds inventory should exist on server');
   assert.equal(chilliInv.recordedStock, 1.5, `Expected 1.5 kg, got ${chilliInv.recordedStock}`);
 
+  // Also verify full ledger transactions were stored on server
+  const storedAfter1 = JSON.parse(fs.readFileSync(DATA_FILE, 'utf-8'));
+  assert.equal(storedAfter1.transactions.length, 4, `Expected 4 ledger transactions on server, got ${storedAfter1.transactions.length}`);
+  assert.equal(storedAfter1.purchases.length, 2, 'Expected 2 purchase records');
+  assert.equal(storedAfter1.activities.length, 2, 'Expected 2 usage activity records');
+
   const expRes1 = await fetch(`${BASE_URL}/api/expenses`);
   const exp1 = await expRes1.json();
   assert.equal(exp1.totalExpenses, 7500, `Expected ₹7500 (no usage expense duplication), got ${exp1.totalExpenses}`);
-  console.log('✅ Test D/E/F: Offline ledger synced (+1 -0.5 +2 -1 = 1.5 kg, expenses = ₹7500)');
+  console.log('✅ Test D/E/F: Offline ledger synced (+1 -0.5 +2 -1 = 1.5 kg, 4 ledger transactions, expenses = ₹7500)');
 
   // --- TEST G: Duplicate / Lost-ACK Retry Protection ---
   const syncRes2 = await fetch(`${BASE_URL}/api/sync/operations`, {
@@ -203,6 +209,59 @@ try {
   const exp2 = await expRes2.json();
   assert.equal(exp2.totalExpenses, 7500, 'Expenses must remain ₹7500 after duplicate retry');
   console.log('✅ Test G: Duplicate idempotencyKey retry rejected double-counting (stock 1.5 kg, expenses ₹7500)');
+
+  // --- TEST E2: Realistic Browser Sync Batch (purchase + activity + inventory snapshot together still preserves transaction ledger!) ---
+  const batchWithInvRes = await fetch(`${BASE_URL}/api/sync/operations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      operations: [
+        {
+          id: 'op-pur-urea',
+          idempotencyKey: 'idem-pur-urea',
+          entityType: 'purchase',
+          operation: 'upsert',
+          entityId: 'pur-urea',
+          createdAt: 5000,
+          payload: {
+            id: 'pur-urea',
+            itemName: 'Urea',
+            category: 'fertilizer',
+            quantity: 50,
+            unit: 'kg',
+            totalCost: 300,
+            crop: 'Chilli',
+            date: '2026-11-28',
+            timestamp: 5000,
+            version: 1
+          }
+        },
+        {
+          id: 'op-inv-urea',
+          idempotencyKey: 'idem-inv-urea',
+          entityType: 'inventory',
+          operation: 'upsert',
+          entityId: 'inv-urea-kg',
+          createdAt: 5001,
+          payload: {
+            id: 'inv-urea-kg',
+            itemName: 'Urea',
+            category: 'fertilizer',
+            unit: 'kg',
+            purchasedQuantity: 50,
+            usedQuantity: 0,
+            recordedStock: 50,
+            lastUpdated: 5001,
+            version: 1
+          }
+        }
+      ]
+    })
+  });
+  assert.equal(batchWithInvRes.status, 200);
+  const storedAfterUrea = JSON.parse(fs.readFileSync(DATA_FILE, 'utf-8'));
+  assert.ok(storedAfterUrea.transactions.some((t) => t.id === 'tx-pur-pur-urea'), 'Transaction ledger preserved even when inventory op is in batch');
+  console.log('✅ Test E2: Browser batch with inventory snapshot still preserved full transaction ledger on server');
 
   console.log('\n🎉 ALL E2E REPAIR VERIFICATION TESTS PASSED!');
 } finally {

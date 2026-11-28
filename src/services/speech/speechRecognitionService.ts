@@ -55,6 +55,9 @@ export class SpeechRecognitionService {
   private currentState: MasterConversationState = 'IDLE';
   private currentSessionId: number = 0;
 
+  // Confidence & Turn Metrics
+  private confidenceScores: number[] = [];
+
   // Duplicate & Acoustic Echo Prevention
   private lastProcessedTranscript: string = '';
   private lastProcessedTimestamp: number = 0;
@@ -62,7 +65,8 @@ export class SpeechRecognitionService {
 
   // Callbacks
   private onTranscriptUpdate?: (interim: string, finalSoFar: string) => void;
-  private onTurnComplete?: (fullText: string) => void;
+  private onTurnComplete?: (fullText: string, confidence?: number) => void;
+  private onFinalizingTranscript?: () => void;
   private onError?: (errorMessage: string, isFatal: boolean) => void;
   private onStateChange?: (state: 'listening' | 'transcribing' | 'idle') => void;
 
@@ -135,6 +139,8 @@ export class SpeechRecognitionService {
     const clean = text.trim().toLowerCase();
     if (clean.length < 3) return false;
 
+    const cleanWords = clean.split(/\s+/).filter((w) => w.length > 2);
+
     for (const resp of this.recentAssistantResponses) {
       if (resp.includes(clean) || clean.includes(resp)) {
         return true;
@@ -142,6 +148,14 @@ export class SpeechRecognitionService {
       // Substring check for partial sentences
       if (clean.length >= 10 && (resp.startsWith(clean) || clean.startsWith(resp.slice(0, clean.length)))) {
         return true;
+      }
+      // Token-overlap defense in case ASR mishears one word of assistant output
+      if (cleanWords.length >= 4) {
+        const respWords = new Set(resp.split(/\s+/).filter((w) => w.length > 2));
+        const overlapCount = cleanWords.filter((w) => respWords.has(w)).length;
+        if (overlapCount / cleanWords.length >= 0.75) {
+          return true;
+        }
       }
     }
     return false;
@@ -201,9 +215,13 @@ export class SpeechRecognitionService {
       let hasNewFinal = false;
 
       for (let i = event.resultIndex; i < event.results.length; i++) {
-        const transcriptPart = event.results[i][0].transcript;
+        const alt = event.results[i][0];
+        const transcriptPart = alt.transcript;
         if (event.results[i].isFinal) {
           this.accumulatedFinalTranscript += ' ' + transcriptPart;
+          if (typeof alt.confidence === 'number' && alt.confidence > 0) {
+            this.confidenceScores.push(alt.confidence);
+          }
           hasNewFinal = true;
         } else {
           interim += transcriptPart;
@@ -227,10 +245,14 @@ export class SpeechRecognitionService {
     this.recognition.onerror = (event: SpeechRecognitionErrorEvent) => {
       console.log(`[SpeechRecognition] error event: "${event.error}" (Session #${this.currentSessionId}, state: ${this.currentState})`);
 
-      if (event.error === 'not-allowed') {
+      if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
         this.isSessionActive = false;
         if (this.onError) {
           this.onError('Microphone permission was denied. Please allow microphone access.', true);
+        }
+      } else if (event.error === 'audio-capture') {
+        if (this.onError) {
+          this.onError('Microphone audio capture issue detected. Check your microphone or use text input.', false);
         }
       } else if (event.error === 'no-speech') {
         // Normal silence
@@ -298,8 +320,14 @@ export class SpeechRecognitionService {
     this.clearSilenceTimer();
 
     const fullText = (this.accumulatedFinalTranscript + ' ' + this.currentInterimTranscript).trim();
+    const avgConfidence =
+      this.confidenceScores.length > 0
+        ? this.confidenceScores.reduce((a, b) => a + b, 0) / this.confidenceScores.length
+        : 1.0;
+
     this.accumulatedFinalTranscript = '';
     this.currentInterimTranscript = '';
+    this.confidenceScores = [];
 
     if (this.onTranscriptUpdate) {
       this.onTranscriptUpdate('', '');
@@ -327,14 +355,18 @@ export class SpeechRecognitionService {
       return;
     }
 
+    if (this.onFinalizingTranscript) {
+      this.onFinalizingTranscript();
+    }
+
     this.lastProcessedTranscript = fullText;
     this.lastProcessedTimestamp = now;
 
-    console.log(`[SpeechRecognition] ACCEPTED farmer transcript: "${fullText}" (Session #${this.currentSessionId})`);
+    console.log(`[SpeechRecognition] ACCEPTED farmer transcript (conf=${avgConfidence.toFixed(2)}): "${fullText}" (Session #${this.currentSessionId})`);
 
     // Conclude turn and dispatch to conversation engine
     if (this.onTurnComplete) {
-      this.onTurnComplete(fullText);
+      this.onTurnComplete(fullText, avgConfidence);
     }
   }
 
@@ -342,7 +374,8 @@ export class SpeechRecognitionService {
     language: LanguageCode,
     callbacks: {
       onTranscriptUpdate: (interim: string, finalSoFar: string) => void;
-      onTurnComplete: (fullText: string) => void;
+      onTurnComplete: (fullText: string, confidence?: number) => void;
+      onFinalizingTranscript?: () => void;
       onError: (message: string, isFatal: boolean) => void;
       onStateChange: (state: 'listening' | 'transcribing' | 'idle') => void;
     }
@@ -350,11 +383,13 @@ export class SpeechRecognitionService {
     this.currentLanguage = language;
     this.onTranscriptUpdate = callbacks.onTranscriptUpdate;
     this.onTurnComplete = callbacks.onTurnComplete;
+    this.onFinalizingTranscript = callbacks.onFinalizingTranscript;
     this.onError = callbacks.onError;
     this.onStateChange = callbacks.onStateChange;
 
     this.accumulatedFinalTranscript = '';
     this.currentInterimTranscript = '';
+    this.confidenceScores = [];
     this.isSessionActive = true;
     this.isPaused = false;
     this.currentState = 'LISTENING';
@@ -459,6 +494,7 @@ export class SpeechRecognitionService {
     this.currentSessionId++; // Invalidate any previous stale callbacks
     this.accumulatedFinalTranscript = '';
     this.currentInterimTranscript = '';
+    this.confidenceScores = [];
 
     this.safeStartRecognition(1);
   }

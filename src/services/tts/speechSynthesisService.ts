@@ -3,6 +3,7 @@ import { getLanguageInfo } from '../../data/languages';
 
 export type TtsEngineStatus =
   | 'Online TTS available'
+  | 'Local TTS available'
   | 'Browser speech available'
   | 'TTS provider unavailable'
   | 'Offline voice unavailable'
@@ -19,6 +20,8 @@ export class SpeechSynthesisService {
   private currentLanguage: LanguageCode = 'te';
   private currentSegmentIndex: number = 0;
   private activeUtterance: SpeechSynthesisUtterance | null = null;
+  private activeFetchController: AbortController | null = null;
+  private activeObjectUrl: string | null = null;
   private isAudioUnlocked: boolean = false;
 
   // Circuit breaker for /api/tts so failed endpoint is not called repeatedly
@@ -194,6 +197,10 @@ export class SpeechSynthesisService {
     return this.getAvailableVoicesForLanguage(language).length > 0;
   }
 
+  public hasLocalInstalledVoiceForLanguage(language: LanguageCode): boolean {
+    return this.getAvailableVoicesForLanguage(language).some((v) => v.localService);
+  }
+
   public isLanguageSpeakable(language: LanguageCode, isOnline: boolean): boolean {
     if (isOnline && typeof Audio !== 'undefined' && this.isOnlineTtsAvailable()) return true;
     return this.hasLocalVoiceForLanguage(language);
@@ -202,6 +209,9 @@ export class SpeechSynthesisService {
   public computeCapabilityStatus(language: LanguageCode, isOnline: boolean): TtsEngineStatus {
     if (isOnline && this.isOnlineTtsAvailable()) {
       return 'Online TTS available';
+    }
+    if (this.hasLocalInstalledVoiceForLanguage(language)) {
+      return 'Local TTS available';
     }
     if (this.hasLocalVoiceForLanguage(language)) {
       return 'Browser speech available';
@@ -275,10 +285,15 @@ export class SpeechSynthesisService {
     // PRIORITY 1: High-Fidelity Online TTS via /api/tts when online & circuit is closed
     if (isOnline && this.isOnlineTtsAvailable()) {
       const onlineSuccess = await this.tryPlayOnlineTTS(segmentText, this.currentLanguage, rate, isOnline);
+      if (!this.isSpeakingActive) {
+        return; // Cancelled mid-fetch/playback — do not fall through to browser speech
+      }
       if (onlineSuccess) {
         return;
       }
     }
+
+    if (!this.isSpeakingActive) return;
 
     // PRIORITY 2: Genuine Browser Native SpeechSynthesis voice (strictly matching language)
     const matchingVoices = this.getAvailableVoicesForLanguage(this.currentLanguage);
@@ -309,44 +324,119 @@ export class SpeechSynthesisService {
   }
 
   /**
-   * Try playing online high-fidelity speech from /api/tts with timeout and circuit breaker
+   * Try playing online high-fidelity speech from /api/tts with AbortController request cancellation,
+   * HTTP error classification, timeout, and circuit breaker
    */
-  private tryPlayOnlineTTS(text: string, language: LanguageCode, rate: number, isOnline: boolean): Promise<boolean> {
-    return new Promise((resolve) => {
-      if (typeof Audio === 'undefined' || !this.isOnlineTtsAvailable()) {
-        return resolve(false);
+  private async tryPlayOnlineTTS(text: string, language: LanguageCode, rate: number, isOnline: boolean): Promise<boolean> {
+    if (typeof Audio === 'undefined' || !this.isOnlineTtsAvailable() || !this.isSpeakingActive) {
+      return false;
+    }
+
+    const encodedText = encodeURIComponent(text);
+    const url = `/api/tts?text=${encodedText}&lang=${language}`;
+    let audioSrc = url;
+
+    // Step 1: Fetch with AbortController cancellation & error classification when fetch + URL.createObjectURL are available
+    if (typeof fetch === 'function' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      const controller = new AbortController();
+      this.activeFetchController = controller;
+      const fetchTimeout = window.setTimeout(() => controller.abort(), 5000);
+
+      try {
+        const res = await fetch(url, { signal: controller.signal });
+        window.clearTimeout(fetchTimeout);
+        if (this.activeFetchController === controller) {
+          this.activeFetchController = null;
+        }
+
+        if (!this.isSpeakingActive) {
+          return false;
+        }
+
+        if (!res.ok) {
+          let errBody: any = null;
+          try {
+            errBody = await res.json();
+          } catch {}
+          if (errBody?.error === 'TTS_CIRCUIT_OPEN' && errBody?.retryAfterMs) {
+            this.onlineCircuitOpenUntil = Date.now() + Math.min(60000, Number(errBody.retryAfterMs));
+          } else if (res.status >= 500) {
+            this.recordOnlineFailure(errBody?.classification || `HTTP ${res.status}`);
+          }
+          console.warn(`[Kisan Voice TTS] Online TTS HTTP ${res.status} (${errBody?.classification || errBody?.error || 'unavailable'}), switching to local/browser voice.`);
+          return false;
+        }
+
+        const contentType = res.headers.get('content-type') || '';
+        if (!contentType.includes('audio')) {
+          this.recordOnlineFailure(`Invalid content-type: ${contentType}`);
+          return false;
+        }
+
+        const blob = await res.blob();
+        if (!this.isSpeakingActive || blob.size < 200) {
+          return false;
+        }
+        audioSrc = URL.createObjectURL(blob);
+        this.activeObjectUrl = audioSrc;
+      } catch (err: any) {
+        window.clearTimeout(fetchTimeout);
+        if (this.activeFetchController === controller) {
+          this.activeFetchController = null;
+        }
+        if (err?.name === 'AbortError') {
+          if (!this.isSpeakingActive) {
+            return false; // Explicitly cancelled by user/barge-in
+          }
+          this.recordOnlineFailure('Online TTS request timed out');
+          return false;
+        }
+        this.recordOnlineFailure(err?.message || 'Online TTS network fetch failed');
+        return false;
       }
+    }
 
-      const encodedText = encodeURIComponent(text);
-      const url = `/api/tts?text=${encodedText}&lang=${language}`;
+    if (!this.isSpeakingActive) {
+      if (this.activeObjectUrl) {
+        try { URL.revokeObjectURL(this.activeObjectUrl); } catch {}
+        this.activeObjectUrl = null;
+      }
+      return false;
+    }
 
+    // Step 2: Play fetched audio buffer through HTML5 Audio with event-driven completion
+    return new Promise((resolve) => {
       const audio = new Audio();
       audio.preload = 'auto';
-      audio.src = url;
+      audio.src = audioSrc;
       this.currentAudioElement = audio;
 
       let settled = false;
-      const loadTimeout = window.setTimeout(() => {
+      const playTimeout = window.setTimeout(() => {
         if (!settled) {
           settled = true;
           cleanup();
-          this.recordOnlineFailure('Audio load timed out');
+          this.recordOnlineFailure('Audio playback timed out');
           resolve(false);
         }
       }, 6000);
 
       const cleanup = () => {
-        window.clearTimeout(loadTimeout);
+        window.clearTimeout(playTimeout);
         audio.onplay = null;
         audio.onended = null;
         audio.onerror = null;
         if (this.currentAudioElement === audio) {
           this.currentAudioElement = null;
         }
+        if (this.activeObjectUrl && audioSrc === this.activeObjectUrl) {
+          try { URL.revokeObjectURL(this.activeObjectUrl); } catch {}
+          this.activeObjectUrl = null;
+        }
       };
 
       audio.onplay = () => {
-        window.clearTimeout(loadTimeout);
+        window.clearTimeout(playTimeout);
         this.onlineConsecutiveFailures = 0;
         this.setStatus('Speaking');
         console.log('[Kisan Voice TTS] Online audio playback started.');
@@ -369,8 +459,10 @@ export class SpeechSynthesisService {
         if (settled) return;
         settled = true;
         cleanup();
-        this.recordOnlineFailure('Online TTS fetch failed');
-        console.warn('[Kisan Voice TTS] Online TTS fetch failed, switching to local voice check:', e);
+        if (this.isSpeakingActive) {
+          this.recordOnlineFailure('Online TTS audio decode error');
+          console.warn('[Kisan Voice TTS] Online TTS playback error, switching to local voice check:', e);
+        }
         resolve(false);
       };
 
@@ -378,8 +470,10 @@ export class SpeechSynthesisService {
         if (settled) return;
         settled = true;
         cleanup();
-        this.recordOnlineFailure(err?.message || 'audio.play() prevented');
-        console.warn('[Kisan Voice TTS] Online audio.play() prevented:', err.message);
+        if (this.isSpeakingActive) {
+          this.recordOnlineFailure(err?.message || 'audio.play() prevented');
+          console.warn('[Kisan Voice TTS] Online audio.play() prevented:', err.message);
+        }
         resolve(false);
       });
     });
@@ -462,6 +556,21 @@ export class SpeechSynthesisService {
     this.isSpeakingActive = false;
     this.queuedSegments = [];
     this.currentSegmentIndex = 0;
+
+    // 0. Abort any in-flight /api/tts HTTP request
+    if (this.activeFetchController) {
+      try {
+        this.activeFetchController.abort();
+      } catch (e) {}
+      this.activeFetchController = null;
+    }
+
+    if (this.activeObjectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      try {
+        URL.revokeObjectURL(this.activeObjectUrl);
+      } catch (e) {}
+      this.activeObjectUrl = null;
+    }
 
     // 1. Stop HTML5 Audio
     if (this.currentAudioElement) {

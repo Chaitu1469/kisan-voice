@@ -1760,11 +1760,19 @@ export class ConversationEngine {
 
     const unitWord = unit === 'kg' ? 'kilograms' : unit;
     const itemDisplay = itemName.toLowerCase().includes('seed') ? `${crop.toLowerCase()} seeds` : itemName;
-    const responseText = this.getLocalizedText({
-      en: `I recorded ${qty} ${unitWord} of ${itemDisplay} purchased for ₹${price}. Your inventory stock now shows ${updatedInv.recordedStock} ${unit}.`,
-      te: `₹${price} కు కొనుగోలు చేసిన ${qty} ${unit} ${itemName} నమోదు చేశాను. ప్రస్తుత నిల్వ: ${updatedInv.recordedStock} ${unit}.`,
-      hi: `₹${price} में खरीदे गए ${qty} ${unit} ${itemName} दर्ज कर लिए गए हैं। अब कुल स्टॉक ${updatedInv.recordedStock} ${unit} है।`
-    });
+    const offlineNote = this.ctxManager.lastTurnOffline
+      ? this.getLocalizedText({
+          en: ' Saved on this device. It will synchronize when internet is available.',
+          te: ' ఇది ఈ డివైస్‌లో సేవ్ చేయబడింది. ఇంటర్నెట్ వచ్చినప్పుడు సింక్ అవుతుంది.',
+          hi: ' यह इस डिवाइस पर सहेजा गया है। इंटरनेट आने पर सिंक हो जाएगा।'
+        })
+      : '';
+    const responseText =
+      this.getLocalizedText({
+        en: `I recorded ${qty} ${unitWord} of ${itemDisplay} purchased for ₹${price}. Your inventory stock now shows ${updatedInv.recordedStock} ${unit}.`,
+        te: `₹${price} కు కొనుగోలు చేసిన ${qty} ${unit} ${itemName} నమోదు చేశాను. ప్రస్తుత నిల్వ: ${updatedInv.recordedStock} ${unit}.`,
+        hi: `₹${price} में खरीदे गए ${qty} ${unit} ${itemName} दर्ज कर लिए गए हैं। अब कुल स्टॉक ${updatedInv.recordedStock} ${unit} है।`
+      }) + offlineNote;
 
     this.addAssistantTurn(responseText);
     return { responseText, isDiagnosticComplete: true, intent: 'purchase_record' };
@@ -2167,17 +2175,25 @@ export class ConversationEngine {
 
     const unitLabel = unit === 'kg' ? 'kilograms' : unit;
     const displayProd = prodLower.includes('fertilizer') ? 'fertilizer' : resolvedName.toLowerCase();
-    const responseText = foundMatch
+    const offlineNote = this.ctxManager.lastTurnOffline
       ? this.getLocalizedText({
-          en: `I recorded the application of ${qty} ${unitLabel} of ${displayProd} on your ${crop.toLowerCase()} field. Your recorded remaining ${displayProd} stock is ${updatedRemaining} ${unitLabel}.`,
-          te: `మీ ${crop} పొలంలో ${qty} ${unit} ${displayProd} వాడినట్లు నమోదు చేశాను. మిగిలిన రికార్డెడ్ నిల్వ ${updatedRemaining} ${unit}.`,
-          hi: `आपकी ${crop} फसल में ${qty} ${unit} ${displayProd} का उपयोग दर्ज हो गया है। शेष रिकॉर्ड स्टॉक ${updatedRemaining} ${unit} है।`
+          en: ' Saved on this device. It will synchronize when internet is available.',
+          te: ' ఇది ఈ డివైస్‌లో సేవ్ చేయబడింది. ఇంటర్నెట్ వచ్చినప్పుడు సింక్ అవుతుంది.',
+          hi: ' यह इस डिवाइस पर सहेजा गया है। इंटरनेट आने पर सिंक हो जाएगा।'
         })
-      : this.getLocalizedText({
-          en: `I recorded the application of ${qty} ${unitLabel} of ${displayProd} on your ${crop.toLowerCase()} field. Your inventory stock has been updated.`,
-          te: `మీ ${crop} పొలంలో ${qty} ${unit} ${displayProd} వేసినట్లు మీ ఫామ్ డైరీలో నమోదు చేశాను. మీ నిల్వలు నవీకరించబడ్డాయి.`,
-          hi: `आपकी ${crop} फसल में ${qty} ${unit} ${displayProd} का उपयोग दर्ज कर लिया गया है।`
-        });
+      : '';
+    const responseText =
+      (foundMatch
+        ? this.getLocalizedText({
+            en: `I recorded the application of ${qty} ${unitLabel} of ${displayProd} on your ${crop.toLowerCase()} field. Your recorded remaining ${displayProd} stock is ${updatedRemaining} ${unitLabel}.`,
+            te: `మీ ${crop} పొలంలో ${qty} ${unit} ${displayProd} వాడినట్లు నమోదు చేశాను. మిగిలిన రికార్డెడ్ నిల్వ ${updatedRemaining} ${unit}.`,
+            hi: `आपकी ${crop} फसल में ${qty} ${unit} ${displayProd} का उपयोग दर्ज हो गया है। शेष रिकॉर्ड स्टॉक ${updatedRemaining} ${unit} है।`
+          })
+        : this.getLocalizedText({
+            en: `I recorded the application of ${qty} ${unitLabel} of ${displayProd} on your ${crop.toLowerCase()} field. Your inventory stock has been updated.`,
+            te: `మీ ${crop} పొలంలో ${qty} ${unit} ${displayProd} వేసినట్లు మీ ఫామ్ డైరీలో నమోదు చేశాను. మీ నిల్వలు నవీకరించబడ్డాయి.`,
+            hi: `आपकी ${crop} फसल में ${qty} ${unit} ${displayProd} का उपयोग दर्ज कर लिया गया है।`
+          })) + offlineNote;
 
     this.addAssistantTurn(responseText);
     return { responseText, isDiagnosticComplete: true, intent: 'activity_record' };

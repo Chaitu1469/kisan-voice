@@ -161,6 +161,7 @@ export interface AudioState {
   voiceOutputAvailable?: boolean;
   sttStatusMessage?: string | null;
   ttsStatusMessage?: string | null;
+  ttsStatus?: string | null;
 }
 
 export type SyncRecordStatus = 'local_only' | 'pending' | 'syncing' | 'synced' | 'failed' | 'conflict';

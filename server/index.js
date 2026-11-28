@@ -120,14 +120,35 @@ const ttsHealth = {
 };
 
 function classifyTtsError(err) {
-  const msg = (err?.message || String(err || '')).toLowerCase();
+  const causeCode = (err?.cause?.code || '').toUpperCase();
+  const causeMsg = (err?.cause?.message || '').toLowerCase();
+  const msg = `${err?.message || String(err || '')} ${causeCode} ${causeMsg}`.toLowerCase();
+
   if (msg.includes('abort') || msg.includes('timeout')) return 'TIMEOUT';
-  if (msg.includes('enotfound') || msg.includes('econnrefused') || msg.includes('enetunreach') || msg.includes('fetch failed')) {
+  if (
+    msg.includes('enotfound') ||
+    msg.includes('econnrefused') ||
+    msg.includes('enetunreach') ||
+    msg.includes('eai_again') ||
+    msg.includes('ehostunreach') ||
+    msg.includes('econnreset') ||
+    msg.includes('fetch failed')
+  ) {
     return 'NETWORK_UNREACHABLE';
   }
   if (msg.includes('api key')) return 'NO_KEY';
   if (msg.includes('unsupported') || msg.includes('400')) return 'UNSUPPORTED_LANGUAGE';
   return 'PROVIDER_DOWN';
+}
+
+function formatFetchError(err) {
+  const base = err?.message || String(err || 'Unknown error');
+  const causeCode = err?.cause?.code;
+  const causeMsg = err?.cause?.message;
+  if (causeCode || causeMsg) {
+    return `${base} (${[causeCode, causeMsg].filter(Boolean).join(': ')})`;
+  }
+  return base;
 }
 
 async function tryGoogleTTS(text, langCode) {
@@ -170,7 +191,7 @@ async function tryGoogleTTS(text, langCode) {
       return { ok: true, buffer: Buffer.from(buf), contentType: 'audio/mpeg' };
     } catch (err) {
       clearTimeout(tid);
-      lastError = err.message;
+      lastError = formatFetchError(err);
       lastClassification = classifyTtsError(err);
       if (attempt < maxAttempts) {
         await new Promise((res) => setTimeout(res, 350 * attempt));
@@ -217,7 +238,7 @@ async function tryVoiceRSS(text, langCode) {
     };
   } catch (err) {
     clearTimeout(tid);
-    return { ok: false, error: err.message, classification: classifyTtsError(err) };
+    return { ok: false, error: formatFetchError(err), classification: classifyTtsError(err) };
   }
 }
 
@@ -806,14 +827,15 @@ app.post('/api/sync/operations', (req, res) => {
 
       if (op.idempotencyKey) data.processed_keys.push(op.idempotencyKey);
 
-      // Reconcile server inventory & transaction ledger if a purchase/activity was synced without a separate inventory op in the same batch
+      // Reconcile server transaction ledger ALWAYS (so full ledger history is never lost)
+      // and update server inventory directly if no explicit inventory snapshot op is in this batch
       const hasInventoryOpForBatch = operations.some((o) => o.entityType === 'inventory');
-      if (!hasInventoryOpForBatch) {
-        if (op.entityType === 'purchase' && parseFloat(cleanPayload.quantity) > 0) {
-          const qty = parseFloat(cleanPayload.quantity) || 0;
-          const invKey = (cleanPayload.itemName || 'Fertilizer').toLowerCase();
-          const txId = `tx-pur-${cleanPayload.id}`;
-          if (!data.transactions.some((t) => t.id === txId)) {
+      if (op.entityType === 'purchase' && parseFloat(cleanPayload.quantity) > 0) {
+        const qty = parseFloat(cleanPayload.quantity) || 0;
+        const invKey = (cleanPayload.itemName || 'Fertilizer').toLowerCase();
+        const txId = `tx-pur-${cleanPayload.id}`;
+        if (!data.transactions.some((t) => t.id === txId)) {
+          if (!hasInventoryOpForBatch) {
             const existingInv = data.inventory.find((i) => i.itemName.toLowerCase() === invKey);
             if (existingInv) {
               existingInv.purchasedQuantity = +((existingInv.purchasedQuantity || 0) + qty).toFixed(2);
@@ -831,24 +853,26 @@ app.post('/api/sync/operations', (req, res) => {
                 lastUpdated: Date.now()
               });
             }
-            data.transactions.push({
-              id: txId,
-              date: cleanPayload.date || new Date().toISOString().split('T')[0],
-              timestamp: cleanPayload.timestamp || Date.now(),
-              itemName: cleanPayload.itemName,
-              category: cleanPayload.category || 'fertilizer',
-              transactionType: 'purchase',
-              quantity: qty,
-              unit: cleanPayload.unit || 'kg',
-              cost: cleanPayload.totalCost || 0,
-              refId: cleanPayload.id
-            });
           }
-        } else if (op.entityType === 'activity' && parseFloat(cleanPayload.quantity) > 0 && cleanPayload.productName) {
-          const qty = parseFloat(cleanPayload.quantity) || 0;
-          const prodKey = cleanPayload.productName.toLowerCase();
-          const txId = `tx-act-${cleanPayload.id}`;
-          if (!data.transactions.some((t) => t.id === txId)) {
+          data.transactions.push({
+            id: txId,
+            date: cleanPayload.date || new Date().toISOString().split('T')[0],
+            timestamp: cleanPayload.timestamp || Date.now(),
+            itemName: cleanPayload.itemName,
+            category: cleanPayload.category || 'fertilizer',
+            transactionType: 'purchase',
+            quantity: qty,
+            unit: cleanPayload.unit || 'kg',
+            cost: cleanPayload.totalCost || 0,
+            refId: cleanPayload.id
+          });
+        }
+      } else if (op.entityType === 'activity' && parseFloat(cleanPayload.quantity) > 0 && cleanPayload.productName) {
+        const qty = parseFloat(cleanPayload.quantity) || 0;
+        const prodKey = cleanPayload.productName.toLowerCase();
+        const txId = `tx-act-${cleanPayload.id}`;
+        if (!data.transactions.some((t) => t.id === txId)) {
+          if (!hasInventoryOpForBatch) {
             const invItem = data.inventory.find(
               (i) => i.itemName.toLowerCase() === prodKey || prodKey.includes(i.itemName.toLowerCase()) || i.itemName.toLowerCase().includes(prodKey)
             );
@@ -857,18 +881,18 @@ app.post('/api/sync/operations', (req, res) => {
               invItem.recordedStock = Math.max(0, +((invItem.recordedStock || 0) - qty).toFixed(2));
               invItem.lastUpdated = Date.now();
             }
-            data.transactions.push({
-              id: txId,
-              date: cleanPayload.date || new Date().toISOString().split('T')[0],
-              timestamp: cleanPayload.timestamp || Date.now(),
-              itemName: cleanPayload.productName,
-              category: cleanPayload.activityType === 'fertilizer_application' ? 'fertilizer' : 'seeds',
-              transactionType: 'usage',
-              quantity: qty,
-              unit: cleanPayload.unit || 'kg',
-              refId: cleanPayload.id
-            });
           }
+          data.transactions.push({
+            id: txId,
+            date: cleanPayload.date || new Date().toISOString().split('T')[0],
+            timestamp: cleanPayload.timestamp || Date.now(),
+            itemName: cleanPayload.productName,
+            category: cleanPayload.activityType === 'fertilizer_application' ? 'fertilizer' : 'seeds',
+            transactionType: 'usage',
+            quantity: qty,
+            unit: cleanPayload.unit || 'kg',
+            refId: cleanPayload.id
+          });
         }
       }
 

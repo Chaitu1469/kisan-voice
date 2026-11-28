@@ -135,6 +135,20 @@ export const LiveConversation: React.FC<LiveConversationProps> = ({
                   ? 'Offline Local Mode'
                   : 'Continuous Listening'}
               </span>
+              {audioState.ttsStatus && (
+                <>
+                  <span>•</span>
+                  <span
+                    className={`truncate font-medium ${
+                      audioState.ttsStatus.includes('unavailable') || audioState.ttsStatus.includes('failed')
+                        ? 'text-amber-700'
+                        : 'text-emerald-700'
+                    }`}
+                  >
+                    {audioState.ttsStatus}
+                  </span>
+                </>
+              )}
             </div>
           </div>
         </div>
