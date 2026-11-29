@@ -125,23 +125,13 @@ export const App: React.FC = () => {
     // Refresh real dashboard side-panel immediately
     indexedDbService.getFarmSummary().then(setFarmSummary).catch(() => {});
 
-    if (response.voiceAction === 'slower') {
-      vm.adjustSpeechRate(-0.18);
-    } else if (response.voiceAction === 'faster') {
-      vm.adjustSpeechRate(0.18);
-    }
-
     const nextListening = response.expectsConfirmation
       ? 'WAITING_FOR_CONFIRMATION'
       : response.expectsClarification
       ? 'WAITING_FOR_CLARIFICATION'
       : 'LISTENING';
 
-    if (response.voiceAction === 'stop_speaking') {
-      vm.stopSpeaking();
-    } else {
-      vm.speakResponse(response.responseText, nextListening);
-    }
+    vm.speakResponse(response.responseText, nextListening);
   };
 
   useEffect(() => {
@@ -220,10 +210,8 @@ export const App: React.FC = () => {
     const vm = voiceManagerRef.current;
     if (!vm) return;
 
-    // Preserve mobile Chrome/Safari transient user gesture BEFORE async getUserMedia
-    vm.unlockAudioSync();
-    setActiveScreen('conversation');
     await vm.startSession(currentLanguage);
+    setActiveScreen('conversation');
 
     if (conversationEngineRef.current.getHistory().length === 0) {
       let greeting = '';
@@ -490,8 +478,8 @@ export const App: React.FC = () => {
           onEndConversation={handleEndConversation}
           onViewEvidence={(record) => setEvidenceRecord(record)}
           onDirectAnswer={(text) => {
-            voiceManagerRef.current?.unlockAudioSync();
-            voiceManagerRef.current?.handleFarmerInput(text, true);
+            voiceManagerRef.current?.speechSynthesis.unlockAudio();
+            voiceManagerRef.current?.handleFarmerInput(text);
           }}
           onChangeLanguage={() => setIsLanguageModalOpen(true)}
           onTriggerSync={() => syncManager.syncNow(true)}
@@ -533,7 +521,6 @@ export const App: React.FC = () => {
           syncState={syncState}
           audioState={audioState}
           onTestSpeakers={() => voiceManagerRef.current?.speechSynthesis.testSpeakers()}
-          onTestMicrophone={() => voiceManagerRef.current?.runMicrophoneSelfTest() ?? Promise.resolve({ ok: false, deviceLabel: 'Unavailable', sampleLevel: 0, error: 'Voice manager not initialized' })}
           onClose={() => setIsSettingsModalOpen(false)}
         />
       )}

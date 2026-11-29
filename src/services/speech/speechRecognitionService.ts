@@ -50,8 +50,6 @@ export class SpeechRecognitionService {
   private accumulatedFinalTranscript: string = '';
   private currentInterimTranscript: string = '';
   private isRestarting: boolean = false;
-  private pendingResumeAfterEnd: boolean = false;
-  private lastFinalChunkNormalized: string = '';
 
   // Strict Conversation State Machine Alignment
   private currentState: MasterConversationState = 'IDLE';
@@ -163,31 +161,6 @@ export class SpeechRecognitionService {
     return false;
   }
 
-  /**
-   * Deduplicate Android Chrome cumulative/repeated final chunks before accumulating.
-   */
-  private appendDeduplicatedFinal(existing: string, incoming: string): string {
-    const cleanIncoming = incoming.trim();
-    if (!cleanIncoming) return existing;
-    const normIncoming = cleanIncoming.toLowerCase();
-    const cleanExisting = existing.trim();
-    if (!cleanExisting) {
-      this.lastFinalChunkNormalized = normIncoming;
-      return cleanIncoming;
-    }
-    const normExisting = cleanExisting.toLowerCase();
-    // Android Chrome sometimes re-emits exact last phrase or a cumulative expansion
-    if (normIncoming === this.lastFinalChunkNormalized || normExisting.endsWith(normIncoming)) {
-      return cleanExisting;
-    }
-    if (normIncoming.startsWith(normExisting)) {
-      this.lastFinalChunkNormalized = normIncoming;
-      return cleanIncoming;
-    }
-    this.lastFinalChunkNormalized = normIncoming;
-    return `${cleanExisting} ${cleanIncoming}`;
-  }
-
   private setupRecognition(): void {
     if (!this.recognition) return;
 
@@ -245,10 +218,7 @@ export class SpeechRecognitionService {
         const alt = event.results[i][0];
         const transcriptPart = alt.transcript;
         if (event.results[i].isFinal) {
-          this.accumulatedFinalTranscript = this.appendDeduplicatedFinal(
-            this.accumulatedFinalTranscript,
-            transcriptPart
-          );
+          this.accumulatedFinalTranscript += ' ' + transcriptPart;
           if (typeof alt.confidence === 'number' && alt.confidence > 0) {
             this.confidenceScores.push(alt.confidence);
           }
@@ -304,23 +274,16 @@ export class SpeechRecognitionService {
       this.isRunning = false;
       console.log(`[SpeechRecognition] onend fired (Session #${this.currentSessionId}, isSessionActive: ${this.isSessionActive}, isPaused: ${this.isPaused}, state: ${this.currentState})`);
 
-      // Flush unfinalized final text if recognizer ended naturally right after speech (common on Android Chrome)
-      const canListen = this.isListeningState(this.currentState);
-      if (this.isSessionActive && !this.isPaused && canListen && this.accumulatedFinalTranscript.trim().length > 0) {
-        this.finalizeTurn();
-      }
-
       // STRICT GUARD: Do NOT auto-restart if paused, if session is inactive, or if NOT in listening state!
+      const canListen = this.isListeningState(this.currentState);
       if (!this.isSessionActive || this.isPaused || !canListen) {
-        this.pendingResumeAfterEnd = false;
         console.log(`[SpeechRecognition] onend: Skipped restart because state is [${this.currentState}], isPaused: ${this.isPaused}.`);
         if (this.onStateChange) this.onStateChange('idle');
         return;
       }
 
-      // Honor queued resume after prior abort() or restart cleanly for continuous turns
-      if (this.pendingResumeAfterEnd || !this.isRestarting) {
-        this.pendingResumeAfterEnd = false;
+      // Only restart if continuously listening in active session
+      if (!this.isRestarting) {
         this.isRestarting = true;
         setTimeout(() => {
           const stillCanListen = this.isListeningState(this.currentState);
@@ -329,7 +292,7 @@ export class SpeechRecognitionService {
           } else {
             this.isRestarting = false;
           }
-        }, 110);
+        }, 120);
       }
     };
   }
@@ -531,14 +494,7 @@ export class SpeechRecognitionService {
     this.currentSessionId++; // Invalidate any previous stale callbacks
     this.accumulatedFinalTranscript = '';
     this.currentInterimTranscript = '';
-    this.lastFinalChunkNormalized = '';
     this.confidenceScores = [];
-
-    if (this.isRunning) {
-      // Wait for prior abort()'s onend rather than racing InvalidStateError
-      this.pendingResumeAfterEnd = true;
-      return;
-    }
 
     this.safeStartRecognition(1);
   }

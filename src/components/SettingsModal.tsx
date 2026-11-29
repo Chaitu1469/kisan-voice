@@ -6,13 +6,10 @@ import {
   Volume2,
   CheckCircle2,
   Play,
-  UserCheck,
-  Mic,
-  Cpu
+  UserCheck
 } from 'lucide-react';
 import { AudioState, ConnectivityState, LanguageCode, SyncStateSummary } from '../types';
 import { farmerSessionService } from '../services/session/farmerSessionService';
-import { getLanguageInfo } from '../data/languages';
 
 interface SettingsModalProps {
   language: LanguageCode;
@@ -20,30 +17,18 @@ interface SettingsModalProps {
   syncState?: SyncStateSummary;
   audioState?: AudioState;
   onTestSpeakers: () => void;
-  onTestMicrophone?: () => Promise<{ ok: boolean; deviceLabel: string; sampleLevel: number; error?: string }>;
   onClose: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
-  language,
+  language: _language,
   connectivity,
   syncState,
   audioState,
   onTestSpeakers,
-  onTestMicrophone,
   onClose
 }) => {
   const [testPlayed, setTestPlayed] = useState(false);
-  const [micTestResult, setMicTestResult] = useState<{
-    running: boolean;
-    ok?: boolean;
-    deviceLabel?: string;
-    sampleLevel?: number;
-    error?: string;
-  }>({ running: false });
-  const [micPermission, setMicPermission] = useState<string>('unknown');
-  const [swInfo, setSwInfo] = useState<{ state: string; caches: string[] }>({ state: 'checking', caches: [] });
-  const [sttStatus, setSttStatus] = useState<{ serverSttConfigured: boolean; localModelAvailable: boolean; statusLabel: string } | null>(null);
   const [farmerIdInput, setFarmerIdInput] = useState(farmerSessionService.getFarmerId());
   const [farmerSwitchStatus, setFarmerSwitchStatus] = useState<string | null>(null);
   const [serviceStatus, setServiceStatus] = useState<{
@@ -73,34 +58,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         if (data) setAiStatus(data);
       })
       .catch(() => {});
-
-    fetch('/api/stt/status', { headers })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data) setSttStatus(data);
-      })
-      .catch(() => {});
-
-    if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
-      navigator.permissions
-        .query({ name: 'microphone' as PermissionName })
-        .then((res) => setMicPermission(res.state))
-        .catch(() => setMicPermission('unavailable'));
-    }
-
-    (async () => {
-      try {
-        let state = 'unsupported';
-        if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-          const reg = await navigator.serviceWorker.getRegistration();
-          state = reg?.active ? `active (${reg.active.state})` : 'not registered';
-        }
-        const cacheKeys = typeof caches !== 'undefined' ? await caches.keys() : [];
-        setSwInfo({ state, caches: cacheKeys });
-      } catch {
-        setSwInfo({ state: 'unavailable', caches: [] });
-      }
-    })();
   }, []);
 
   const handleTest = () => {
@@ -108,30 +65,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setTestPlayed(true);
     setTimeout(() => setTestPlayed(false), 2000);
   };
-
-  const handleTestMic = async () => {
-    if (!onTestMicrophone) return;
-    setMicTestResult({ running: true });
-    const res = await onTestMicrophone();
-    setMicTestResult({ running: false, ...res });
-    if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
-      navigator.permissions
-        .query({ name: 'microphone' as PermissionName })
-        .then((p) => setMicPermission(p.state))
-        .catch(() => {});
-    }
-  };
-
-  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : 'Node/Headless';
-  const isSecureCtx = typeof window !== 'undefined' ? window.isSecureContext !== false : true;
-  const hasGetUserMedia = typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia);
-  const hasMediaRecorder = typeof window !== 'undefined' && 'MediaRecorder' in window;
-  const hasAudioCtx = typeof window !== 'undefined' && Boolean(window.AudioContext || (window as any).webkitAudioContext);
-  const hasSpeechRec = typeof window !== 'undefined' && Boolean((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
-  const hasSpeechSynth = typeof window !== 'undefined' && 'speechSynthesis' in window;
-  const allVoices = hasSpeechSynth ? window.speechSynthesis.getVoices() : [];
-  const langPrefix = getLanguageInfo(language).code.toLowerCase();
-  const langVoices = allVoices.filter((v) => v.lang.toLowerCase().startsWith(langPrefix));
 
   const handleApplyFarmerSession = (e: React.FormEvent) => {
     e.preventDefault();
@@ -195,85 +128,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <Play className="w-3.5 h-3.5 fill-current" />
               <span>{testPlayed ? 'Playing...' : 'Test Speakers'}</span>
             </button>
-          </div>
-
-          {/* Real Hardware Microphone Capture Test + Developer Diagnostics */}
-          <div className="p-4 rounded-xl bg-stone-50 border border-stone-200 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="font-bold text-emerald-950 flex items-center gap-1.5 text-sm">
-                <Cpu className="w-4 h-4 text-emerald-700" />
-                Developer &amp; Hardware Diagnostics
-              </h3>
-              {onTestMicrophone && (
-                <button
-                  onClick={handleTestMic}
-                  disabled={micTestResult.running}
-                  className="px-3 py-1.5 rounded-lg bg-emerald-800 hover:bg-emerald-900 text-white font-bold text-[11px] flex items-center gap-1.5 disabled:opacity-50"
-                >
-                  <Mic className="w-3.5 h-3.5" />
-                  <span>{micTestResult.running ? 'Capturing 250ms...' : 'Test Mic Capture'}</span>
-                </button>
-              )}
-            </div>
-
-            {micTestResult.ok !== undefined && (
-              <div
-                className={`p-2.5 rounded-lg border text-[11px] font-medium ${
-                  micTestResult.ok
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                    : 'bg-red-50 border-red-200 text-red-900'
-                }`}
-              >
-                {micTestResult.ok
-                  ? `Real Capture OK: "${micTestResult.deviceLabel}" (RMS Peak: ${micTestResult.sampleLevel}/100, Tracks Released)`
-                  : `Capture Failed: ${micTestResult.error}`}
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
-              <div className="p-2 rounded-lg bg-white border border-stone-200">
-                <span className="text-stone-500">Secure HTTPS Context: </span>
-                <strong className={isSecureCtx ? 'text-emerald-800' : 'text-red-700'}>
-                  {isSecureCtx ? 'Yes (Secure)' : 'No (HTTP blocks mic on mobile)'}
-                </strong>
-              </div>
-              <div className="p-2 rounded-lg bg-white border border-stone-200">
-                <span className="text-stone-500">Mic Permission: </span>
-                <strong className="capitalize text-emerald-900">{micPermission}</strong>
-              </div>
-              <div className="p-2 rounded-lg bg-white border border-stone-200">
-                <span className="text-stone-500">Web Audio / Media APIs: </span>
-                <strong className="text-stone-800">
-                  getUserMedia:{hasGetUserMedia ? 'Y' : 'N'} • MediaRec:{hasMediaRecorder ? 'Y' : 'N'} • AudioCtx:{hasAudioCtx ? 'Y' : 'N'}
-                </strong>
-              </div>
-              <div className="p-2 rounded-lg bg-white border border-stone-200">
-                <span className="text-stone-500">Speech APIs &amp; Voices: </span>
-                <strong className="text-stone-800">
-                  ASR:{hasSpeechRec ? 'API Present' : 'Unsupported'} • Voices:{allVoices.length} ({langVoices.length} {language})
-                </strong>
-              </div>
-              <div className="p-2 rounded-lg bg-white border border-stone-200">
-                <span className="text-stone-500">Transcription Provider: </span>
-                <strong className="text-stone-800">
-                  {sttStatus?.statusLabel || 'Browser Web Speech (Online Only)'}
-                </strong>
-              </div>
-              <div className="p-2 rounded-lg bg-white border border-stone-200">
-                <span className="text-stone-500">Local Offline STT Model: </span>
-                <strong className="text-amber-700">NOT INSTALLED (Text fallback offline)</strong>
-              </div>
-              <div className="p-2 rounded-lg bg-white border border-stone-200">
-                <span className="text-stone-500">Service Worker &amp; Caches: </span>
-                <strong className="text-stone-800">
-                  {swInfo.state} • [{swInfo.caches.join(', ') || 'none'}]
-                </strong>
-              </div>
-              <div className="p-2 rounded-lg bg-white border border-stone-200 truncate" title={ua}>
-                <span className="text-stone-500">User Agent: </span>
-                <strong className="text-stone-700">{ua.slice(0, 48)}...</strong>
-              </div>
-            </div>
           </div>
 
           {/* Separated 7-Capability Diagnostics Matrix */}

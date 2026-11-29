@@ -31,7 +31,6 @@ export class VoiceConversationManager {
   private settlingTimer: number | null = null;
   private vadDecayTimer: number | null = null;
   private micLockUnsub: (() => void) | null = null;
-  private voicesUnsub: (() => void) | null = null;
   private visibilityHandler: (() => void) | null = null;
   private callbacks: VoiceManagerCallbacks;
 
@@ -45,8 +44,6 @@ export class VoiceConversationManager {
     stateLabel: 'idle',
     errorMessage: null,
     audioLevel: 0,
-    audioBands: undefined,
-    speechRate: 0.95,
     voiceInputAvailable: true,
     voiceOutputAvailable: true,
     sttStatusMessage: null,
@@ -61,9 +58,6 @@ export class VoiceConversationManager {
     this.audioManager = new AudioManager();
     this.speechRecognition = new SpeechRecognitionService();
     this.speechSynthesis = new SpeechSynthesisService();
-    this.voicesUnsub = this.speechSynthesis.onVoicesLoaded(() => {
-      this.updateCapabilitiesStatus();
-    });
     this.speechSynthesis.setStatusListener((ttsStatus) => {
       const isFailureOrUnavailable =
         ttsStatus === 'TTS provider unavailable' ||
@@ -132,15 +126,12 @@ export class VoiceConversationManager {
     if (conn.isOnline) {
       this.speechSynthesis.resetOnlineCircuit();
     }
-    const isSecure = typeof window === 'undefined' ? true : window.isSecureContext !== false;
-    const sttSupported = this.speechRecognition.isSupported() && conn.isOnline && isSecure;
+    const sttSupported = this.speechRecognition.isSupported() && conn.isOnline;
     const ttsSupported = this.speechSynthesis.isLanguageSpeakable(this.currentLanguage, conn.isOnline);
     const ttsStatus = this.speechSynthesis.computeCapabilityStatus(this.currentLanguage, conn.isOnline);
 
     let sttMsg: string | null = null;
-    if (!isSecure) {
-      sttMsg = 'HTTPS or localhost required for browser microphone capture. Open over HTTPS or use text input below.';
-    } else if (!this.speechRecognition.isSupported()) {
+    if (!this.speechRecognition.isSupported()) {
       sttMsg = 'Browser speech recognition is unavailable here. Use text input below.';
     } else if (!conn.isOnline) {
       sttMsg = 'Offline mode: Browser microphone ASR needs internet. Use text input or quick commands.';
@@ -227,42 +218,13 @@ export class VoiceConversationManager {
     });
   }
 
-  public unlockAudioSync(): void {
-    this.speechSynthesis.unlockAudioSync();
-  }
-
-  public setSpeechRate(rate: number): number {
-    const updated = this.speechSynthesis.setSpeechRate(rate);
-    this.patchAudioState({ speechRate: updated });
-    return updated;
-  }
-
-  public adjustSpeechRate(delta: number): number {
-    return this.setSpeechRate(this.speechSynthesis.getSpeechRate() + delta);
-  }
-
-  public runMicrophoneSelfTest() {
-    return this.audioManager.runCaptureSelfTest();
-  }
-
   public async startSession(language: LanguageCode): Promise<void> {
     this.currentLanguage = language;
     this.isSessionActive = true;
     this.isMuted = false;
-    this.unlockAudioSync();
     this.transitionState('INITIALIZING_AUDIO', 'user_started_session');
 
     await this.speechSynthesis.unlockAudio();
-
-    if (typeof window !== 'undefined' && window.isSecureContext === false) {
-      this.updateCapabilitiesStatus();
-      this.patchAudioState({
-        voiceInputAvailable: false,
-        errorMessage: 'Browser microphone capture requires HTTPS or localhost. Text input remains active.'
-      });
-      this.transitionState(connectivityService.getState().isOnline ? 'LISTENING' : 'OFFLINE', 'insecure_context_text_mode');
-      return;
-    }
 
     // Multi-tab microphone coordination lock
     const lockResult = micLockManager.acquireLock();
@@ -276,43 +238,32 @@ export class VoiceConversationManager {
       this.transitionState(connectivityService.getState().isOnline ? 'LISTENING' : 'OFFLINE', 'mic_held_by_other_tab');
       return;
     }
-    this.patchAudioState({ micLockConflict: false, errorMessage: null });
+    this.patchAudioState({ micLockConflict: false });
 
     const isMobileBrowser =
       typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
     const conn = connectivityService.getState();
-    let micAccessGranted = true;
 
     // On mobile browsers where getUserMedia and SpeechRecognition contend for Android OS audio focus,
     // verify mic permission cleanly without holding a duplicate AudioContext stream during ASR.
     if (isMobileBrowser && this.speechRecognition.isSupported() && conn.isOnline && typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
       try {
-        const probeStream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: { ideal: true }, noiseSuppression: { ideal: true }, autoGainControl: { ideal: true } }
-        });
+        const probeStream = await navigator.mediaDevices.getUserMedia({ audio: true });
         probeStream.getTracks().forEach((t) => t.stop());
-      } catch (err: any) {
-        micAccessGranted = false;
+      } catch {
         micLockManager.releaseLock();
-        const reason =
-          err?.name === 'NotAllowedError'
-            ? 'Microphone permission was denied. Allow mic access in browser settings or use text input below.'
-            : err?.name === 'NotFoundError'
-            ? 'No microphone hardware found on this device. Use text input below.'
-            : 'Microphone unavailable on this device. Text fallback is active.';
         this.patchAudioState({
           voiceInputAvailable: false,
-          sttStatusMessage: reason,
-          errorMessage: reason
+          sttStatusMessage: 'Microphone permission denied or unavailable. Use text input below.',
+          errorMessage: 'Microphone access denied or unavailable. Text fallback is active.'
         });
       }
-    } else if (typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia)) {
+    } else {
       try {
         await this.audioManager.start(
-          (level, bands) => {
+          (level) => {
             this.patchAudioState({
               audioLevel: level,
-              audioBands: bands,
               speechDetected: level > 15
             });
           },
@@ -331,7 +282,6 @@ export class VoiceConversationManager {
             micLockManager.releaseLock();
             this.patchAudioState({
               voiceInputAvailable: false,
-              audioBands: undefined,
               sttStatusMessage: disconnectReason,
               errorMessage: disconnectReason
             });
@@ -339,19 +289,12 @@ export class VoiceConversationManager {
           }
         );
       } catch (micErr: any) {
-        micAccessGranted = false;
         micLockManager.releaseLock();
-        const reason =
-          micErr?.name === 'NotAllowedError'
-            ? 'Microphone permission denied. Enable site mic permission or type below.'
-            : micErr?.name === 'NotFoundError'
-            ? 'No microphone detected on this device. You can continue using text input below.'
-            : 'Microphone unavailable or busy. You can continue using text input below.';
+        // Allow text-based conversation fallback even if microphone is missing/denied
         this.patchAudioState({
           voiceInputAvailable: false,
-          audioBands: undefined,
-          sttStatusMessage: reason,
-          errorMessage: reason
+          sttStatusMessage: 'Microphone unavailable or denied. You can continue using text input below.',
+          errorMessage: 'Microphone access denied or unavailable. Text fallback is active.'
         });
       }
     }
@@ -359,7 +302,7 @@ export class VoiceConversationManager {
     this.updateCapabilitiesStatus();
 
     const latestConn = connectivityService.getState();
-    if (micAccessGranted && this.speechRecognition.isSupported() && latestConn.isOnline) {
+    if (this.speechRecognition.isSupported() && latestConn.isOnline) {
       this.speechRecognition.start(language, {
         onTranscriptUpdate: (interim, finalSoFar) => {
           const st = this.masterState;
@@ -393,10 +336,8 @@ export class VoiceConversationManager {
         },
         onError: (errMsg, isFatal) => {
           if (isFatal) {
-            this.audioManager.stop();
-            micLockManager.releaseLock();
-            this.patchAudioState({ errorMessage: errMsg, voiceInputAvailable: false, audioBands: undefined });
             this.transitionState('ERROR', `stt_fatal: ${errMsg}`);
+            this.patchAudioState({ errorMessage: errMsg, voiceInputAvailable: false });
           } else {
             this.patchAudioState({ sttStatusMessage: errMsg });
           }
@@ -408,55 +349,28 @@ export class VoiceConversationManager {
             this.masterState === 'WAITING_FOR_CONFIRMATION' ||
             this.masterState === 'WAITING_FOR_CLARIFICATION'
           ) {
-            const nextPatch: Partial<AudioState> = {
+            this.patchAudioState({
               stateLabel: subState === 'transcribing' ? 'transcribing' : this.currentAudioState.stateLabel
-            };
-            if (isMobileBrowser) {
-              nextPatch.speechDetected = subState === 'transcribing';
-            }
-            this.patchAudioState(nextPatch);
+            });
           }
         }
       });
-    } else if (!micAccessGranted) {
-      this.patchAudioState({ voiceInputAvailable: false });
     }
 
-    if (!conn.isOnline) {
-      this.transitionState('OFFLINE', 'started_offline_local_mode');
-    } else if (micAccessGranted) {
+    if (conn.isOnline) {
       this.transitionState('LISTENING', 'audio_pipeline_ready');
     } else {
-      this.transitionState('ERROR', 'mic_permission_or_device_failed');
+      this.transitionState('OFFLINE', 'started_offline_local_mode');
     }
   }
 
-  public async handleFarmerInput(text: string, allowInterruptSpeech = false): Promise<void> {
-    // Allow deliberate user submissions (or explicit barge-in) to interrupt ongoing assistant speech cleanly
-    if (
-      allowInterruptSpeech &&
-      (this.masterState === 'SPEAKING' ||
-        this.masterState === 'AUDIO_SETTLING' ||
-        this.speechSynthesis.isSpeaking())
-    ) {
-      if (this.settlingTimer) {
-        window.clearTimeout(this.settlingTimer);
-        this.settlingTimer = null;
-      }
-      this.speechSynthesis.cancel();
-      if (this.settlingTimer) {
-        window.clearTimeout(this.settlingTimer);
-        this.settlingTimer = null;
-      }
-      this.transitionState('LISTENING', 'barge_in_interrupted_speech');
-    }
-
+  public async handleFarmerInput(text: string): Promise<void> {
     if (
       this.isProcessingTurn ||
       this.masterState === 'PROCESSING' ||
       this.masterState === 'UNDERSTANDING' ||
       this.masterState === 'EXECUTING' ||
-      (!allowInterruptSpeech && this.masterState === 'SPEAKING')
+      this.masterState === 'SPEAKING'
     ) {
       console.warn('[VoiceConversationManager] Ignored overlapping input during active turn.');
       return;
@@ -526,8 +440,8 @@ export class VoiceConversationManager {
         const targetNext = connectivityService.getState().isOnline ? nextListeningState : 'OFFLINE';
         if (this.isSessionActive) {
           this.transitionState('INTERRUPTED', 'tts_interrupted');
-          this.settlingTimer = window.setTimeout(() => {
-            if (!this.isSessionActive || this.isProcessingTurn || this.masterState === 'SPEAKING') return;
+          setTimeout(() => {
+            if (!this.isSessionActive) return;
             if (!this.isMuted && targetNext !== 'OFFLINE') {
               this.audioManager.setMicrophoneEnabled(true);
               this.transitionState(targetNext, 'interrupted_then_resumed');
@@ -647,10 +561,6 @@ export class VoiceConversationManager {
     if (this.micLockUnsub) {
       this.micLockUnsub();
       this.micLockUnsub = null;
-    }
-    if (this.voicesUnsub) {
-      this.voicesUnsub();
-      this.voicesUnsub = null;
     }
     if (this.visibilityHandler && typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.visibilityHandler);

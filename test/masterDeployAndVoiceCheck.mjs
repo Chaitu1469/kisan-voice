@@ -149,27 +149,6 @@ try {
     assert.equal(chatJson.reason, 'KEY_NOT_SET');
     console.log('✓ PASS: /api/ai/status and /api/chat report honest KEY_NOT_SET without hallucinated fallback');
 
-    const sttRes = await fetch('http://127.0.0.1:3000/api/stt/status');
-    assert.equal(sttRes.status, 200);
-    const sttJson = await sttRes.json();
-    assert.equal(sttJson.localModelAvailable, false);
-    assert.equal(sttJson.serverSttConfigured, false);
-
-    const verRes = await fetch('http://127.0.0.1:3000/api/version');
-    assert.equal(verRes.status, 200);
-    const verJson = await verRes.json();
-    assert.equal(verJson.expectedCacheVersion, 'kisan-voice-v3');
-
-    const transcribeRes = await fetch('http://127.0.0.1:3000/api/transcribe', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ audioBase64: '', language: 'en' })
-    });
-    assert.equal(transcribeRes.status, 503);
-    const transcribeJson = await transcribeRes.json();
-    assert.equal(transcribeJson.reason, 'KEY_NOT_SET');
-    console.log('✓ PASS: /api/stt/status, /api/version, and /api/transcribe report honest capabilities');
-
     // Test Multi-User Isolation via X-Farmer-Id header
     const aliceSave = await fetch('http://127.0.0.1:3000/api/farms', {
       method: 'POST',

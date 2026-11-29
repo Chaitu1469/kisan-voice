@@ -12,12 +12,12 @@ export class AudioManager {
   private vadThreshold: number = 0.04; // RMS threshold
   private consecutiveSpeechFrames: number = 0;
   private speechDetectedCallback?: (level: number) => void;
-  private audioLevelCallback?: (level: number, bands?: number[]) => void;
+  private audioLevelCallback?: (level: number) => void;
   private deviceDisconnectedCallback?: (reason: string) => void;
   private deviceChangeHandler: (() => void) | null = null;
 
   public async start(
-    onAudioLevel: (level: number, bands?: number[]) => void,
+    onAudioLevel: (level: number) => void,
     onSpeechDetected?: (level: number) => void,
     onDeviceDisconnected?: (reason: string) => void
   ): Promise<MediaStream> {
@@ -130,44 +130,27 @@ export class AudioManager {
     // If microphone is gated/muted during assistant speech, do not process VAD or levels
     if (!this.microphoneEnabled) {
       if (this.audioLevelCallback) {
-        this.audioLevelCallback(0, undefined);
+        this.audioLevelCallback(0);
       }
       this.consecutiveSpeechFrames = 0;
       this.animationFrameId = requestAnimationFrame(this.processAudio);
       return;
     }
 
-    const timeBuffer = new Uint8Array(this.analyser.frequencyBinCount);
-    this.analyser.getByteTimeDomainData(timeBuffer);
-
-    const freqBuffer = new Uint8Array(this.analyser.frequencyBinCount);
-    this.analyser.getByteFrequencyData(freqBuffer);
-
-    // Map lower/speech-band FFT bins into 24 real spectrum bars (8..100%)
-    const barCount = 24;
-    const usefulBins = Math.min(freqBuffer.length, 96);
-    const binStep = Math.max(1, Math.floor(usefulBins / barCount));
-    const realBands: number[] = [];
-    for (let b = 0; b < barCount; b++) {
-      let sum = 0;
-      for (let k = 0; k < binStep; k++) {
-        sum += freqBuffer[b * binStep + k] || 0;
-      }
-      const avg = sum / binStep;
-      realBands.push(Math.min(100, Math.max(8, Math.round((avg / 255) * 100))));
-    }
+    const buffer = new Uint8Array(this.analyser.frequencyBinCount);
+    this.analyser.getByteTimeDomainData(buffer);
 
     // Calculate RMS volume level
     let sumSquares = 0;
-    for (let i = 0; i < timeBuffer.length; i++) {
-      const norm = (timeBuffer[i] - 128) / 128; // Normalize to -1.0 to 1.0
+    for (let i = 0; i < buffer.length; i++) {
+      const norm = (buffer[i] - 128) / 128; // Normalize to -1.0 to 1.0
       sumSquares += norm * norm;
     }
-    const rms = Math.sqrt(sumSquares / timeBuffer.length);
+    const rms = Math.sqrt(sumSquares / buffer.length);
     const normalizedLevel = Math.min(100, Math.round(rms * 250));
 
     if (this.audioLevelCallback) {
-      this.audioLevelCallback(normalizedLevel, realBands);
+      this.audioLevelCallback(normalizedLevel);
     }
 
     // Voice Activity Detection (VAD)
@@ -205,12 +188,9 @@ export class AudioManager {
     }
 
     if (this.audioContext && this.audioContext.state !== 'closed') {
-      try {
-        this.audioContext.close().catch(() => {});
-      } catch {}
+      this.audioContext.close();
       this.audioContext = null;
     }
-    this.analyser = null;
 
     if (this.deviceChangeHandler && navigator.mediaDevices?.removeEventListener) {
       navigator.mediaDevices.removeEventListener('devicechange', this.deviceChangeHandler);
@@ -218,76 +198,11 @@ export class AudioManager {
     }
 
     if (this.audioLevelCallback) {
-      this.audioLevelCallback(0, undefined);
+      this.audioLevelCallback(0);
     }
   }
 
   public getStream(): MediaStream | null {
     return this.mediaStream;
-  }
-
-  /**
-   * Real Hardware Capture Self-Test for Device Diagnostics:
-   * Requests temporary getUserMedia stream, reads actual track label & sample RMS level,
-   * and immediately releases all tracks and AudioContext resources.
-   */
-  public async runCaptureSelfTest(): Promise<{
-    ok: boolean;
-    deviceLabel: string;
-    sampleLevel: number;
-    error?: string;
-  }> {
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      return { ok: false, deviceLabel: 'Unavailable', sampleLevel: 0, error: 'getUserMedia API unsupported' };
-    }
-    let testStream: MediaStream | null = null;
-    let testCtx: AudioContext | null = null;
-    try {
-      testStream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: { ideal: true }, noiseSuppression: { ideal: true } }
-      });
-      const track = testStream.getAudioTracks()[0];
-      const label = track?.label || 'Default Microphone';
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      let peakLevel = 0;
-      if (AudioCtx) {
-        testCtx = new AudioCtx();
-        if (testCtx.state === 'suspended') await testCtx.resume();
-        const analyser = testCtx.createAnalyser();
-        analyser.fftSize = 256;
-        const src = testCtx.createMediaStreamSource(testStream);
-        src.connect(analyser);
-        const buf = new Uint8Array(analyser.frequencyBinCount);
-        await new Promise((r) => setTimeout(r, 250));
-        analyser.getByteTimeDomainData(buf);
-        let sum = 0;
-        for (let i = 0; i < buf.length; i++) {
-          const n = (buf[i] - 128) / 128;
-          sum += n * n;
-        }
-        peakLevel = Math.min(100, Math.round(Math.sqrt(sum / buf.length) * 250));
-        src.disconnect();
-      }
-      return { ok: true, deviceLabel: label, sampleLevel: peakLevel };
-    } catch (err: any) {
-      const name = err?.name || 'Error';
-      return {
-        ok: false,
-        deviceLabel: 'Not captured',
-        sampleLevel: 0,
-        error: name === 'NotAllowedError'
-          ? 'Microphone permission denied'
-          : name === 'NotFoundError'
-          ? 'No microphone hardware found'
-          : err?.message || name
-      };
-    } finally {
-      if (testStream) {
-        testStream.getTracks().forEach((t) => t.stop());
-      }
-      if (testCtx && testCtx.state !== 'closed') {
-        try { await testCtx.close(); } catch {}
-      }
-    }
   }
 }
