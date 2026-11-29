@@ -9,6 +9,7 @@ import {
   MessageSquare,
   Tractor
 } from 'lucide-react';
+import { Analytics } from '@vercel/analytics/react';
 import {
   AgriculturalRecord,
   AudioState,
@@ -545,6 +546,7 @@ export const App: React.FC = () => {
           onClose={() => setIsFarmDashboardOpen(false)}
         />
       )}
+      <Analytics />
     </div>
   );
 };
