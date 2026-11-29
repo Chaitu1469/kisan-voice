@@ -1,7 +1,10 @@
 import React from 'react';
+import { MasterConversationState } from '../types';
 
 interface LiveVisualizerProps {
   audioLevel: number; // 0 to 100 from real Web Audio API AnalyserNode
+  audioBands?: number[]; // 24 real frequency bins from AnalyserNode
+  masterState?: MasterConversationState;
   isListening: boolean;
   isSpeaking: boolean;
   speechDetected: boolean;
@@ -11,31 +14,51 @@ interface LiveVisualizerProps {
 
 export const LiveVisualizer: React.FC<LiveVisualizerProps> = ({
   audioLevel,
+  audioBands,
+  masterState = 'IDLE',
   isListening,
   isSpeaking,
   speechDetected,
   isMuted = false,
   voiceInputAvailable = true
 }) => {
-  // Generate 24 visualizer bars strictly reflecting real audio level (no fake listening wave when input unavailable)
+  // Generate 24 visualizer bars strictly reflecting real Web Audio API frequency bins or measured scalar RMS (zero Date.now/Math.random fabrication)
   const bars = Array.from({ length: 24 }).map((_, index) => {
+    if (isMuted || !voiceInputAvailable || masterState === 'OFFLINE' || masterState === 'ERROR') {
+      return 8;
+    }
+
+    if (isListening && audioBands && audioBands.length === 24 && audioLevel > 0) {
+      return Math.min(100, Math.max(10, audioBands[index]));
+    }
+
     const distFromCenter = Math.abs(index - 11.5) / 11.5;
     const factor = Math.cos(distFromCenter * (Math.PI / 2.3));
 
-    let heightPercent = 10;
-
-    if (isMuted || !voiceInputAvailable) {
-      heightPercent = 8;
-    } else if (isSpeaking) {
-      heightPercent = Math.round(35 * factor) + 12;
-    } else if (isListening && audioLevel > 0) {
-      const dynamicBoost = audioLevel * 1.2;
-      const jitter = index % 3 === 0 ? 1.15 : 0.85;
-      heightPercent = Math.min(100, Math.max(12, Math.round(dynamicBoost * factor * jitter)));
+    if (isSpeaking) {
+      return Math.round(28 * factor) + 14;
     }
 
-    return heightPercent;
+    if (isListening && audioLevel > 0) {
+      return Math.min(100, Math.max(10, Math.round(audioLevel * 1.15 * factor)));
+    }
+
+    return 10;
   });
+
+  const getVisualStatusText = () => {
+    if (isMuted) return 'Microphone Muted (IDLE)';
+    if (masterState === 'INITIALIZING_AUDIO' || masterState === 'AUDIO_INITIALIZATION') return 'REQUESTING_PERMISSION — Checking Microphone';
+    if (masterState === 'OFFLINE') return 'OFFLINE_UNAVAILABLE — Use Text Input Below';
+    if (masterState === 'ERROR' || !voiceInputAvailable) return 'ERROR / Voice Input Unavailable — Use Text Input';
+    if (masterState === 'FINALIZING_TRANSCRIPT') return 'PROCESSING_AUDIO — Finalizing Transcript';
+    if (masterState === 'PROCESSING' || masterState === 'UNDERSTANDING' || masterState === 'EXECUTING') return 'THINKING — Generating Response';
+    if (masterState === 'AUDIO_SETTLING' || masterState === 'INTERRUPTED') return 'STOPPING — Settling Audio Channel';
+    if (isSpeaking) return 'SPEAKING — Audio Playing';
+    if (speechDetected) return 'TRANSCRIBING — Capturing Real Speech';
+    if (isListening) return 'LISTENING — Speak Naturally';
+    return 'IDLE';
+  };
 
   return (
     <div className="relative flex flex-col items-center justify-center p-6 w-full max-w-md mx-auto">
@@ -90,17 +113,7 @@ export const LiveVisualizer: React.FC<LiveVisualizerProps> = ({
           }`}
         />
         <span className="text-xs font-semibold tracking-wide uppercase text-stone-600">
-          {isMuted
-            ? 'Microphone Muted'
-            : !voiceInputAvailable
-            ? 'Voice Input Unavailable — Use Text Input'
-            : isSpeaking
-            ? 'Assistant Speaking (Audio Playing)'
-            : speechDetected
-            ? 'Speech Detected — Capturing'
-            : isListening
-            ? 'Ready — Speak Naturally'
-            : 'Idle'}
+          {getVisualStatusText()}
         </span>
       </div>
     </div>

@@ -158,6 +158,8 @@ export interface AudioState {
   stateLabel: ConversationState;
   errorMessage: string | null;
   audioLevel: number; // 0 to 100 for visualizer
+  audioBands?: number[]; // Real Web Audio API FFT spectrum bars (0-100)
+  speechRate?: number;
   voiceInputAvailable?: boolean;
   voiceOutputAvailable?: boolean;
   sttStatusMessage?: string | null;

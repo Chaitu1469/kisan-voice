@@ -24,6 +24,12 @@ export class SpeechSynthesisService {
   private activeFetchController: AbortController | null = null;
   private activeObjectUrl: string | null = null;
   private isAudioUnlocked: boolean = false;
+  private speechRate: number = 0.95;
+  private successfulSegmentsCount: number = 0;
+  private failedSegmentsCount: number = 0;
+  private utteranceKeepAliveId: number | null = null;
+  private utteranceWatchdogId: number | null = null;
+  private onVoicesLoadedCallbacks: ((count: number) => void)[] = [];
 
   // Circuit breaker for /api/tts so failed endpoint is not called repeatedly
   private onlineCircuitOpenUntil: number = 0;
@@ -41,16 +47,90 @@ export class SpeechSynthesisService {
     if (typeof window !== 'undefined') {
       if ('speechSynthesis' in window) {
         this.synth = window.speechSynthesis;
-        // Warm up voices
+        // Warm up voices & subscribe safely for async Chromium/Android voice loading
         this.synth.getVoices();
-        if (this.synth.onvoiceschanged !== undefined) {
-          this.synth.onvoiceschanged = () => {
-            const voices = this.synth?.getVoices() || [];
-            console.log(`[Kisan Voice TTS] Browser voices loaded: ${voices.length} voices available`);
-          };
+        const notifyVoices = () => {
+          const voices = this.synth?.getVoices() || [];
+          console.log(`[Kisan Voice TTS] Browser voices loaded: ${voices.length} voices available`);
+          this.onVoicesLoadedCallbacks.forEach((cb) => {
+            try { cb(voices.length); } catch {}
+          });
+        };
+        if (typeof this.synth.addEventListener === 'function') {
+          this.synth.addEventListener('voiceschanged', notifyVoices);
+        } else if (this.synth.onvoiceschanged !== undefined) {
+          this.synth.onvoiceschanged = notifyVoices;
         }
       }
     }
+  }
+
+  public onVoicesLoaded(cb: (count: number) => void): () => void {
+    this.onVoicesLoadedCallbacks.push(cb);
+    return () => {
+      this.onVoicesLoadedCallbacks = this.onVoicesLoadedCallbacks.filter((c) => c !== cb);
+    };
+  }
+
+  public getAllVoicesCount(): number {
+    return this.synth ? this.synth.getVoices().length : 0;
+  }
+
+  public getSpeechRate(): number {
+    return this.speechRate;
+  }
+
+  public setSpeechRate(rate: number): number {
+    this.speechRate = Math.min(1.4, Math.max(0.6, +rate.toFixed(2)));
+    return this.speechRate;
+  }
+
+  public async waitForVoices(timeoutMs = 900): Promise<SpeechSynthesisVoice[]> {
+    if (!this.synth) return [];
+    const existing = this.synth.getVoices();
+    if (existing.length > 0) return existing;
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        resolve(this.synth?.getVoices() || []);
+      };
+      const timer = window.setTimeout(done, timeoutMs);
+      const unsub = this.onVoicesLoaded(() => {
+        window.clearTimeout(timer);
+        unsub();
+        done();
+      });
+    });
+  }
+
+  /**
+   * Synchronous gesture-preserving unlocker to call BEFORE any `await getUserMedia`.
+   */
+  public unlockAudioSync(): void {
+    if (typeof window === 'undefined') return;
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        if (!this.audioContext || this.audioContext.state === 'closed') {
+          this.audioContext = new AudioCtx();
+        }
+        if (this.audioContext.state === 'suspended') {
+          this.audioContext.resume().catch(() => {});
+        }
+      }
+      if (typeof Audio !== 'undefined') {
+        const dummyAudio = new Audio();
+        dummyAudio.volume = 0.01;
+        dummyAudio.src = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+        dummyAudio.play().then(() => dummyAudio.pause()).catch(() => {});
+      }
+      if (this.synth) {
+        this.synth.getVoices();
+      }
+      this.isAudioUnlocked = true;
+    } catch {}
   }
 
   public isSupported(): boolean {
@@ -74,17 +154,23 @@ export class SpeechSynthesisService {
           this.audioContext = new AudioCtx();
         }
         if (this.audioContext.state === 'suspended') {
-          await this.audioContext.resume();
+          await Promise.race([
+            this.audioContext.resume().catch(() => {}),
+            new Promise((r) => setTimeout(r, 200))
+          ]);
         }
         console.log(`[Kisan Voice Audio] AudioContext state: ${this.audioContext.state}`);
       }
 
-      // 2. Unlock HTML5 AudioElement
+      // 2. Unlock HTML5 AudioElement (bounded so headless/silenced audio hardware never stalls)
       const dummyAudio = new Audio();
       dummyAudio.volume = 0.01;
       dummyAudio.src = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
-      await dummyAudio.play().catch(() => {});
-      dummyAudio.pause();
+      await Promise.race([
+        dummyAudio.play().catch(() => {}),
+        new Promise((r) => setTimeout(r, 150))
+      ]);
+      try { dummyAudio.pause(); } catch {}
 
       this.isAudioUnlocked = true;
       console.log('[Kisan Voice Audio] Audio output successfully unlocked for playback.');
@@ -161,11 +247,29 @@ export class SpeechSynthesisService {
     if (!text || text.trim().length === 0) return [];
 
     const rawSegments = text.match(/[^.!?।\n]+[.!?।\n]*/g) || [text];
-    const cleaned = rawSegments
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
+    const result: string[] = [];
+    for (const seg of rawSegments) {
+      const trimmed = seg.trim();
+      if (!trimmed) continue;
+      if (trimmed.length <= 165) {
+        result.push(trimmed);
+      } else {
+        // Break overly long clauses at commas/semicolons to avoid Chromium >15s utterance stall
+        const subParts = trimmed.split(/(?<=[,;:])\s+/);
+        let acc = '';
+        for (const part of subParts) {
+          if (acc && acc.length + part.length + 1 > 165) {
+            result.push(acc.trim());
+            acc = part;
+          } else {
+            acc = acc ? `${acc} ${part}` : part;
+          }
+        }
+        if (acc.trim()) result.push(acc.trim());
+      }
+    }
 
-    return cleaned.length > 0 ? cleaned : [text];
+    return result.length > 0 ? result : [text];
   }
 
   public setStatusListener(cb: (status: TtsEngineStatus) => void): void {
@@ -255,6 +359,8 @@ export class SpeechSynthesisService {
 
     this.queuedSegments = this.splitIntoSentences(text);
     this.currentSegmentIndex = 0;
+    this.successfulSegmentsCount = 0;
+    this.failedSegmentsCount = 0;
     this.isSpeechPaused = false;
 
     if (this.queuedSegments.length === 0) {
@@ -262,8 +368,13 @@ export class SpeechSynthesisService {
       return;
     }
 
+    // Ensure async browser voice list has had a brief chance to populate
+    if (this.synth && this.synth.getVoices().length === 0) {
+      await this.waitForVoices(650);
+    }
+
     this.isSpeakingActive = true;
-    this.playNextSegment(options?.rate || 0.95, options?.pitch || 1.0, options?.isOnline ?? true);
+    this.playNextSegment(options?.rate ?? this.speechRate, options?.pitch || 1.0, options?.isOnline ?? true);
   }
 
   private async playNextSegment(rate: number, pitch: number, isOnline: boolean): Promise<void> {
@@ -272,12 +383,20 @@ export class SpeechSynthesisService {
     }
 
     if (this.currentSegmentIndex >= this.queuedSegments.length) {
-      console.log('[Kisan Voice TTS] All speech segments completed successfully.');
+      console.log('[Kisan Voice TTS] All speech segments completed.');
       this.isSpeakingActive = false;
       this.isSpeechPaused = false;
       this.queuedSegments = [];
       this.currentSegmentIndex = 0;
-      this.setStatus('Speech completed');
+      if (this.successfulSegmentsCount === 0 && this.failedSegmentsCount > 0) {
+        const langName = getLanguageInfo(this.currentLanguage).name;
+        this.setStatus(isOnline ? 'TTS provider unavailable' : 'Offline voice unavailable');
+        if (this.onErrorCallback) {
+          this.onErrorCallback(`No working ${langName} audio voice is available on this browser. Response shown in text.`);
+        }
+      } else {
+        this.setStatus('Speech completed');
+      }
       if (this.onEndCallback) this.onEndCallback();
       return;
     }
@@ -287,15 +406,15 @@ export class SpeechSynthesisService {
 
     const matchingVoices = this.getAvailableVoicesForLanguage(this.currentLanguage);
 
-    // PRIORITY 1 (Zero-Key Default for English & Offline): Genuine Browser SpeechSynthesis voice
-    if ((this.currentLanguage === 'en' && (matchingVoices.length > 0 || this.synth)) || (!isOnline && matchingVoices.length > 0)) {
+    // PRIORITY 1 (Zero-Key Default for English with matching voice & Offline): Genuine Browser SpeechSynthesis voice
+    if ((this.currentLanguage === 'en' && matchingVoices.length > 0) || (!isOnline && matchingVoices.length > 0)) {
       const browserSuccess = this.tryPlayBrowserSpeechSynthesis(segmentText, this.currentLanguage, rate, pitch, isOnline);
       if (browserSuccess) {
         return;
       }
     }
 
-    // PRIORITY 2: Online Indic TTS via /api/tts when online & circuit is closed (and optional fallback)
+    // PRIORITY 2: Online TTS via /api/tts when online & circuit is closed (enables Indic languages & voice-less browsers)
     if (isOnline && this.isOnlineTtsAvailable()) {
       const onlineSuccess = await this.tryPlayOnlineTTS(segmentText, this.currentLanguage, rate, isOnline);
       if (!this.isSpeakingActive) {
@@ -308,8 +427,8 @@ export class SpeechSynthesisService {
 
     if (!this.isSpeakingActive) return;
 
-    // PRIORITY 3: Browser Native SpeechSynthesis voice for regional languages when online TTS unavailable
-    if (matchingVoices.length > 0) {
+    // PRIORITY 3: Browser Native SpeechSynthesis fallback (matching voices or default English synth)
+    if (matchingVoices.length > 0 || (this.currentLanguage === 'en' && this.synth)) {
       const browserSuccess = this.tryPlayBrowserSpeechSynthesis(segmentText, this.currentLanguage, rate, pitch, isOnline);
       if (browserSuccess) {
         return;
@@ -420,6 +539,7 @@ export class SpeechSynthesisService {
     return new Promise((resolve) => {
       const audio = new Audio();
       audio.preload = 'auto';
+      audio.playbackRate = Math.min(1.5, Math.max(0.6, rate));
       audio.src = audioSrc;
       this.currentAudioElement = audio;
 
@@ -461,6 +581,7 @@ export class SpeechSynthesisService {
         if (settled) return;
         settled = true;
         cleanup();
+        this.successfulSegmentsCount += 1;
         console.log('[Kisan Voice TTS] Online audio segment finished.');
         this.currentSegmentIndex++;
         this.playNextSegment(rate, 1.0, isOnline);
@@ -500,22 +621,40 @@ export class SpeechSynthesisService {
     }
   }
 
+  private clearUtteranceTimers(): void {
+    if (this.utteranceKeepAliveId !== null) {
+      window.clearInterval(this.utteranceKeepAliveId);
+      this.utteranceKeepAliveId = null;
+    }
+    if (this.utteranceWatchdogId !== null) {
+      window.clearTimeout(this.utteranceWatchdogId);
+      this.utteranceWatchdogId = null;
+    }
+  }
+
   /**
-   * Try playing through browser SpeechSynthesis
+   * Try playing through browser SpeechSynthesis with async voice matching,
+   * Chrome desktop >14s keepalive, and watchdog timeout to guarantee no hung state.
    */
   private tryPlayBrowserSpeechSynthesis(text: string, language: LanguageCode, rate: number, pitch: number, isOnline: boolean): boolean {
     if (!this.synth) {
       return false;
     }
 
+    const matchingVoices = this.getAvailableVoicesForLanguage(language);
+    // Do not pretend non-English regional languages work offline when zero matching OS voices exist
+    if (language !== 'en' && matchingVoices.length === 0) {
+      return false;
+    }
+
     try {
+      this.clearUtteranceTimers();
       const utterance = new SpeechSynthesisUtterance(text);
       const langInfo = getLanguageInfo(language);
       utterance.lang = langInfo.speechCode;
       utterance.rate = rate;
       utterance.pitch = pitch;
 
-      const matchingVoices = this.getAvailableVoicesForLanguage(language);
       if (matchingVoices.length > 0) {
         const preferred = matchingVoices.find((v) => !v.localService || v.name.includes('Natural') || v.name.includes('Google'));
         utterance.voice = preferred || matchingVoices[0];
@@ -523,8 +662,55 @@ export class SpeechSynthesisService {
       }
 
       this.activeUtterance = utterance;
+      let started = false;
+      let finished = false;
+
+      // Start watchdog: if Chromium never fires onstart (e.g. missing OS voices or autoplay lock), recover cleanly
+      const startDeadlineMs = 3500;
+      const maxDurationMs = Math.max(12000, text.length * 145);
+      this.utteranceWatchdogId = window.setTimeout(() => {
+        if (finished || !this.isSpeakingActive) return;
+        finished = true;
+        this.clearUtteranceTimers();
+        this.activeUtterance = null;
+        this.failedSegmentsCount += 1;
+        console.warn('[Kisan Voice TTS] Browser SpeechSynthesis watchdog timeout — releasing speaking lock cleanly.');
+        try { this.synth?.cancel(); } catch {}
+        this.currentSegmentIndex++;
+        this.playNextSegment(rate, pitch, isOnline);
+      }, startDeadlineMs);
 
       utterance.onstart = () => {
+        if (finished || !this.isSpeakingActive) return;
+        started = true;
+        if (this.utteranceWatchdogId !== null) {
+          window.clearTimeout(this.utteranceWatchdogId);
+        }
+        this.utteranceWatchdogId = window.setTimeout(() => {
+          if (finished || !this.isSpeakingActive) return;
+          finished = true;
+          this.clearUtteranceTimers();
+          this.activeUtterance = null;
+          this.successfulSegmentsCount += 1;
+          console.warn('[Kisan Voice TTS] Utterance max duration reached — advancing next segment.');
+          try { this.synth?.cancel(); } catch {}
+          this.currentSegmentIndex++;
+          this.playNextSegment(rate, pitch, isOnline);
+        }, maxDurationMs);
+
+        // Desktop Chromium speechSynthesis 15s pause workaround (not run on Android due to mobile pause quirk)
+        const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
+        if (!isAndroid && typeof window !== 'undefined') {
+          this.utteranceKeepAliveId = window.setInterval(() => {
+            if (this.synth && this.synth.speaking && !this.isSpeechPaused && this.isSpeakingActive) {
+              try {
+                this.synth.pause();
+                this.synth.resume();
+              } catch {}
+            }
+          }, 9500);
+        }
+
         this.setStatus('Speaking');
         console.log('[Kisan Voice TTS] Browser SpeechSynthesis started.');
         if (this.currentSegmentIndex === 0 && this.onStartCallback) {
@@ -533,18 +719,26 @@ export class SpeechSynthesisService {
       };
 
       utterance.onend = () => {
+        if (finished) return;
+        finished = true;
+        this.clearUtteranceTimers();
         this.activeUtterance = null;
+        if (started) this.successfulSegmentsCount += 1;
         console.log('[Kisan Voice TTS] Browser SpeechSynthesis finished segment.');
         this.currentSegmentIndex++;
         this.playNextSegment(rate, pitch, isOnline);
       };
 
       utterance.onerror = (event) => {
+        if (finished) return;
+        finished = true;
+        this.clearUtteranceTimers();
         this.activeUtterance = null;
         if (event.error === 'canceled' || event.error === 'interrupted') {
           console.log('[Kisan Voice TTS] Utterance was interrupted or canceled.');
           return;
         }
+        this.failedSegmentsCount += 1;
         this.setStatus('Speech failed');
         console.warn('[Kisan Voice TTS] Utterance error:', event.error);
         this.currentSegmentIndex++;
@@ -554,6 +748,7 @@ export class SpeechSynthesisService {
       this.synth.speak(utterance);
       return true;
     } catch (err) {
+      this.clearUtteranceTimers();
       console.error('[Kisan Voice TTS] SpeechSynthesis exception:', err);
       return false;
     }
@@ -569,6 +764,7 @@ export class SpeechSynthesisService {
     this.isSpeechPaused = false;
     this.queuedSegments = [];
     this.currentSegmentIndex = 0;
+    this.clearUtteranceTimers();
 
     // 0. Abort any in-flight /api/tts HTTP request
     if (this.activeFetchController) {
