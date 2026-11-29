@@ -25,7 +25,7 @@ WORKDIR /app
 
 ENV NODE_ENV=production
 ENV HOST=0.0.0.0
-ENV PORT=5000
+ENV PORT=3000
 
 # Install production dependencies only
 COPY package*.json ./
@@ -37,12 +37,12 @@ COPY --from=builder /app/dist ./dist
 # Copy server code
 COPY server ./server
 
-# Expose default application port
-EXPOSE 5000
+# Expose default application port (Docker Hackathon requirement: 3000)
+EXPOSE 3000
 
 # Healthcheck
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-  CMD wget --no-verbose --tries=1 --spider http://127.0.0.1:5000/api/health || exit 1
+  CMD wget --no-verbose --tries=1 --spider http://127.0.0.1:3000/api/health || exit 1
 
 # Start the unified Kisan Voice server
 CMD ["node", "server/index.js"]

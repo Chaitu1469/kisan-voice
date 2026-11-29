@@ -1,106 +1,172 @@
-# Kisan Voice (రైతు వాణి / किसान वाणी)
+# Kisan Voice — Offline-First, Voice-First Agricultural Assistant
 
-> **"Your Farm. Your Language. Your Voice. Even Without Internet."**
+> **"Your Farm. Your Voice. Your Intelligent Farming Partner."**
 
-Kisan Voice is an India-wide, offline-first, multilingual, voice-controlled agricultural assistant and farm management system for Indian farmers. It combines continuous half-duplex voice turn-taking, strict IndexedDB persistence (Dexie.js), automatic server synchronization, and ICAR/ANGRAU/KVK agricultural intelligence so farmers can manage land, crop plans, purchases, input inventory, expenses, harvests, sales, and crop diagnostics naturally.
-
----
-
-## Key Architecture & Capabilities
-
-1. **Continuous Half-Duplex Voice Turn-Taking & Acoustic Echo Protection**:
-   - Deterministic conversation states: `IDLE -> AUDIO_INITIALIZATION -> LISTENING -> PROCESSING -> UNDERSTANDING -> EXECUTING -> SPEAKING -> AUDIO_SETTLING -> LISTENING`.
-   - Microphone input is muted/paused before assistant playback starts, and speech recognition ignores late echo transcripts during playback + settling delay (`AUDIO_SETTLING`) plus echo-similarity filtering.
-   - Supports mute/unmute, interrupt ("Stop Speaking"), replay response, inline transcript correction, and typed text input fallback.
-
-2. **Offline-First Persistence & Automatic Synchronization**:
-   - Frontend stores farms, fields, crop plans, purchases, activities, harvests, crop sales, expenses, inventory items, inventory ledger transactions, knowledge packs, and pending sync operations locally in **IndexedDB** (`kisan-voice-dexie-db` via Dexie.js).
-   - Server stores synced farm ledger operations in `/app/server/data/farm-data.json` via `/api/sync/operations` with UUID idempotency keys, version conflict detection, and exponential backoff (`SyncManager`).
-   - Service Worker (`public/sw.js`) caches the application shell for offline launches.
-
-3. **Real Inventory Accounting Ledger**:
-   - Strict stock formula across every item:
-     `Closing Stock = Opening + Purchases + Returns + TransfersIn - Usage - TransfersOut - Losses`
-   - Supports fractional quantities (`0.5 kg`, `"half a kilogram"`, `"1/2 kg"`), returns, field-to-field transfers, losses, and insufficient-stock protection.
-
-4. **Honest Multilingual & Offline Speech Reporting**:
-   - Actively tested in **Telugu (`te-IN`)**, **Hindi (`hi-IN`)**, and **English India (`en-IN`)**.
-   - **Speech Recognition Honesty**: Browser Web Speech API ASR requires internet connectivity (`offlineASR: false`). When offline, text input, offline agricultural knowledge packs, and complete farm management workflows continue working locally without fabricating online speech recognition or live weather data.
-   - **Verified Weather**: Uses `/api/weather` (backed by Open-Meteo). Displays real weather when online and explicitly states when weather is unavailable offline.
+Kisan Voice is a voice-first, offline-first agricultural assistant and personal farm management platform for farmers. Farmers can speak naturally in **English (`en-IN`, default)** — or switch to **Telugu (`te-IN`)** or **Hindi (`hi-IN`)** — to ask crop health questions, manage farms/fields, maintain ledger-based inventory, record purchases/expenses/harvests/sales, check weather, and work offline with automatic synchronization.
 
 ---
 
-## Language Registry Status
+## 1. Main Features
 
-| Language | Native Script | Code | Speech Locale | Web ASR | Offline ASR | TTS Playback | Status |
-|---|---|---|---|---|---|---|---|
-| Telugu | తెలుగు | `te` | `te-IN` | Browser Web Speech API | No (`offlineASR: false`) | Web Speech / `/api/tts` | **Verified** |
-| Hindi | हिन्दी | `hi` | `hi-IN` | Browser Web Speech API | No (`offlineASR: false`) | Web Speech / `/api/tts` | **Verified** |
-| English (India) | English | `en` | `en-IN` | Browser Web Speech API | No (`offlineASR: false`) | Web Speech / `/api/tts` | **Verified** |
-| Tamil / Kannada / Marathi / Bengali / Punjabi / Gujarati | Regional | `ta`..`gu` | Regional | Planned/Experimental | No | Planned/Experimental | **Beta / Planned** |
+- **Voice-First Half-Duplex Conversational Engine**:
+  - 17-state `VoiceStateMachine` (`IDLE`, `INITIALIZING_AUDIO`, `LISTENING`, `SPEECH_DETECTED`, `FINALIZING_TRANSCRIPT`, `PROCESSING`, `UNDERSTANDING`, `EXECUTING`, `WAITING_FOR_CLARIFICATION`, `WAITING_FOR_CONFIRMATION`, `SPEAKING`, `AUDIO_SETTLING`, `OFFLINE`, `SYNCING`, `INTERRUPTED`, `ERROR`) with echo cancellation and microphone gating during speech playback.
+  - Spoken output defaults to zero-key **Browser Web `speechSynthesis`** (`en-IN` default) with Play/Pause/Resume, Stop Speaking, Mute, Replay, and typed text fallback.
+  - Multi-turn diagnostic & farm management context retention (e.g., *"I am growing cotton"* → *"The leaves are turning yellow"* → *"Older leaves"*).
+- **Voice-Controlled Farm & Ledger Management**:
+  - Confirmable voice commands such as *"Add 10 kilograms of urea to my inventory"*, *"Add 2000 rupees as today's farm expense"*, *"I bought 5 bags of fertilizer"*, *"Record 50 kilograms of harvested cotton"*, *"Show my crop plans"*, *"How much fertilizer is remaining?"*, and *"Show my farm summary"*.
+  - Strict ledger balance calculation: `Opening + Purchases + Returns + TransfersIn - Usage - TransfersOut - Losses`.
+- **Offline-First Storage & Automatic Synchronization**:
+  - Client IndexedDB (`kisan-voice-dexie-db` via Dexie.js) stores farm records, conversation turns, offline agricultural knowledge packs, and `pending_operations` offline.
+  - Automatic sync (`/api/sync/operations`) with UUID idempotency keys, version conflict detection, and exponential backoff when backend connectivity returns.
+- **Live Weather Integration**:
+  - `/api/weather` fetches real forecasts from Open-Meteo and explicitly reports unavailability when offline (never fabricated).
 
 ---
 
-## Quick Start
+## 2. Technology Stack
 
-### 1. Local Development (Single Command)
+- **Frontend**: React 18, TypeScript, Vite 6, Tailwind CSS, Lucide React, Dexie.js (IndexedDB), Web Speech API
+- **Backend**: Node.js (ES Modules), Express 4, CORS
+- **Deployment**: Docker / Docker Compose (port `3000`), Vercel single-project Serverless (`api/index.js` + `vercel.json`)
 
-Prerequisites: **Node.js 18+** and **npm**.
+---
+
+## 3. Prerequisites
+
+- **Node.js 18+** and **npm** (for local runs)
+- **Docker** & **Docker Compose** (for containerized single-command startup)
+- **No secret API keys required** to start or use the application
+
+---
+
+## 4. Local Installation & Development
 
 ```bash
-git clone <repo-url>
+git clone https://github.com/Chaitu1469/kisan-voice-project.git
 cd kisan-voice
 npm install
 npm run dev
 ```
 
-- Frontend (Vite dev server): `http://127.0.0.1:5173` (with `/api` proxied to backend)
-- Backend (Express API): `http://127.0.0.1:5000`
-- Production build & serve: `npm run build && npm start`
+- Frontend (Vite): `http://127.0.0.1:5173` (proxies `/api/*` to `:5000`)
+- Backend (Express): `http://127.0.0.1:5000`
+- Production build & local server:
+  ```bash
+  npm run build
+  npm start
+  ```
 
-### 2. Docker Deployment (Zero API Keys Required)
+---
+
+## 5. Docker Startup (One Command)
 
 ```bash
 docker compose up --build
 ```
 
-- Exposes the built full-stack application on `http://localhost:5000`.
-- Persists `/app/server/data` across container restarts using the named Docker volume `kisan_voice_data`.
-- Starts cleanly without creating `.env` or configuring any API keys.
-
-See `.env.example` for optional runtime variables. Never commit `.env` or secret credentials.
+- Application URL (served from unified Express container): **`http://localhost:3000`**
+- Binds to `0.0.0.0:3000` without needing `.env` or secret keys.
+- Persists `/app/server/data` via the named volume `kisan_voice_data`.
 
 ---
 
-## Verification & Automated Tests
+## 6. Environment Configuration
 
-```bash
-# 1. Production TypeScript + Vite build
-npm run build
+Copy `.env.example` to `.env` only if overriding defaults:
 
-# 2. Core farm management suite
-npx esbuild test/farmManagement.test.js --bundle --platform=node --outfile=test/farmBundle.cjs && node test/farmBundle.cjs
+```env
+NODE_ENV=development
+HOST=0.0.0.0
+PORT=5000
 
-# 3. Advanced multi-field & voice workflow suite
-npx esbuild test/voiceFarmManagementAdvanced.test.js --bundle --platform=node --outfile=test/voiceAdvancedBundle.cjs && node test/voiceAdvancedBundle.cjs
+# Optional External TTS Provider (Browser SpeechSynthesis works with no key)
+VOICERSS_API_KEY=
 
-# 4. Master Round 2 architecture suite (Dexie, sync, half-duplex, honest language checks)
-npx esbuild test/masterE2EVerification.test.js --bundle --platform=node --outfile=test/masterE2EBundle.cjs && node test/masterE2EBundle.cjs
-
-# 5. Half-duplex echo guard suite
-npx esbuild test/halfDuplexTurn.test.js --bundle --platform=node --outfile=test/halfDuplexBundle.cjs && node test/halfDuplexBundle.cjs
-
-# 6. Round 2 demonstration scenario & ledger/edge-case suite
-npx esbuild test/round2Scenario.test.js --bundle --platform=node --outfile=test/round2Bundle.cjs && node test/round2Bundle.cjs
-
-# 7. Real Express + Vite + /api proxy integration test
-node test/syncServerE2E.mjs
+# Optional Persistent Cloud Database URL
+DATABASE_URL=
 ```
 
+Never commit `.env` or personal credentials. All secrets are excluded by `.gitignore`.
+
 ---
 
-## Farmer Safety & Privacy
+## 7. Voice Input, Spoken Output & Language Support
 
-- Microphone access starts only after explicit user action (`Start Voice`), and all audio tracks are released on session end.
-- Raw farmer audio is never stored or uploaded to third-party training servers.
-- Chemical & advisory guidance is grounded in ICAR / ANGRAU / KVK references with National Kisan Call Centre helpline **1800-180-1551**.
+- **Default Language**: **English (`en-IN`)** on first launch; language changes persist locally in `localStorage` and IndexedDB settings.
+- **Speech Input (ASR)**: Uses browser `SpeechRecognition` / `webkitSpeechRecognition` (supported in Chrome/Edge). When offline or unsupported, an honest banner guides the farmer to typed text input.
+- **Speech Output (TTS)**: Uses browser `window.speechSynthesis` as the zero-key default for English, with optional fallback to `/api/tts` for Indic languages (`te`, `hi`, etc.) when online. If external keys are absent, `Settings` clearly displays `KEY NOT SET` without breaking voice playback.
+
+---
+
+## 8. Offline Functionality
+
+When internet is disconnected:
+- IndexedDB keeps all farms, fields, crop plans, purchases, inventory, expenses, harvests, sales, and downloaded ICAR/ANGRAU/KVK knowledge packs accessible offline.
+- Confirmed transactions save locally as `"Saved on this device"` and sync automatically via `/api/sync/operations` once `/api/health` is reachable again.
+- Live weather and online Web Speech ASR explicitly report offline unavailability instead of faking responses.
+
+---
+
+## 9. Backend API Overview
+
+| Method & Path | Purpose |
+|---|---|
+| `GET /api/health` | Backend health, storage mode & optional TTS key status |
+| `GET /api/storage/status` | Storage persistence mode (`local_json_file` vs Vercel ephemeral `/tmp`) |
+| `GET /api/tts/status` | Online TTS provider & circuit-breaker health (`KEY NOT SET` when unconfigured) |
+| `GET /api/tts` | Optional server-side TTS synthesis (`?text=...&lang=en\|te\|hi...`) |
+| `GET /api/advisories` | Curated ICAR/ANGRAU crop advisories |
+| `GET, POST /api/farms` | List / save farms |
+| `GET, POST /api/crop-plans` | List / save crop plans |
+| `GET, POST /api/purchases` | List / record input purchases (updates inventory & expenses) |
+| `GET, POST /api/activities` | List / log farm activities & input usage |
+| `GET /api/inventory` | Read server inventory ledger |
+| `GET /api/expenses` | Read server expense totals & breakdown |
+| `GET, POST /api/harvests` | List / record harvests |
+| `GET, POST /api/sales` | List / record crop sales & revenue |
+| `GET /api/diary` | Combined chronological activity & purchase diary |
+| `GET /api/summary` | Server-side farm summary overview |
+| `GET /api/weather` | Live Open-Meteo weather proxy |
+| `POST /api/sync` | Legacy snapshot merge |
+| `POST /api/sync/operations` | Idempotent operation-queue sync with version conflict detection |
+
+---
+
+## 10. Vercel Single-Project Deployment
+
+`vercel.json` and `api/index.js` configure frontend + Express backend in one Vercel project:
+
+- **Framework Preset**: `Vite` (or `Other` with config from `vercel.json`)
+- **Root Directory**: `./`
+- **Install Command**: `npm install`
+- **Build Command**: `npm run build`
+- **Output Directory**: `dist`
+- **Optional Env Vars**: `VOICERSS_API_KEY`, `DATABASE_URL` (neither is required to deploy and load Kisan Voice).
+- **Persistence Note on Vercel**: Because Vercel serverless filesystems are ephemeral (`/tmp`), without an external `DATABASE_URL` backend writes are temporary per cold container while the user's device **IndexedDB** remains persistent.
+
+---
+
+## 11. Verification Tests
+
+```bash
+npm run build
+node test/repairVerificationE2E.mjs
+node test/syncServerE2E.mjs
+node test/singleCommandStartup.mjs
+```
+
+And unit/scenario suites (bundled via `esbuild`):
+- `test/farmManagement.test.js`
+- `test/voiceFarmManagementAdvanced.test.js`
+- `test/round2Scenario.test.js`
+- `test/masterE2EVerification.test.js`
+- `test/halfDuplexTurn.test.js`
+- `test/voiceStateAndOfflineSync.test.js`
+
+---
+
+## 12. Known Browser Limitations & Troubleshooting
+
+- **Web Speech API availability**: Firefox and offline Chrome/Edge cannot run cloud-backed `webkitSpeechRecognition`; use the built-in text command bar whenever voice ASR is unavailable.
+- **Microphone blocked**: Re-enable mic permission in browser site settings and click **Retry Mic** inside the live session.
+- **Voice output mute / silent tab**: Ensure device volume is up, click **Test Speakers** inside **Settings**, or check if an English/regional OS voice is installed.

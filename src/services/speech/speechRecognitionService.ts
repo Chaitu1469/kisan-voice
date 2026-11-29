@@ -45,7 +45,7 @@ export class SpeechRecognitionService {
   private isSessionActive: boolean = false;
   private isPaused: boolean = false;
   private isRunning: boolean = false;
-  private currentLanguage: LanguageCode = 'te';
+  private currentLanguage: LanguageCode = 'en';
   private silenceTimer: number | null = null;
   private accumulatedFinalTranscript: string = '';
   private currentInterimTranscript: string = '';

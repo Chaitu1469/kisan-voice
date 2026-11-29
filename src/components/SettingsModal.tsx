@@ -1,13 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   Settings,
   Shield,
-  Mic,
   Volume2,
-  HardDrive,
-  Cpu,
-  Info,
   CheckCircle2,
   Play
 } from 'lucide-react';
@@ -20,11 +16,26 @@ interface SettingsModalProps {
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
-  language,
+  language: _language,
   onTestSpeakers,
   onClose
 }) => {
   const [testPlayed, setTestPlayed] = useState(false);
+  const [serviceStatus, setServiceStatus] = useState<{
+    externalTtsKeyStatus: string;
+    storageMode: string;
+    persistent: boolean;
+    databaseUrlConfigured: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    fetch('/api/storage/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data) setServiceStatus(data);
+      })
+      .catch(() => {});
+  }, []);
 
   const handleTest = () => {
     onTestSpeakers();
@@ -125,11 +136,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
               <div className="p-3 rounded-xl bg-stone-50 border border-stone-200">
                 <span className="text-stone-500 block">Speech Output:</span>
-                <span className="font-bold text-emerald-800">Online MP3 + Local SpeechSynth</span>
+                <span className="font-bold text-emerald-800">Browser SpeechSynthesis + /api/tts</span>
               </div>
               <div className="p-3 rounded-xl bg-stone-50 border border-stone-200">
-                <span className="text-stone-500 block">Offline Cache:</span>
-                <span className="font-bold text-emerald-800">IndexedDB + ServiceWorker</span>
+                <span className="text-stone-500 block">Optional External TTS Key:</span>
+                <span className={`font-bold ${serviceStatus?.externalTtsKeyStatus === 'CONFIGURED' ? 'text-emerald-800' : 'text-amber-700'}`}>
+                  {serviceStatus?.externalTtsKeyStatus || 'KEY NOT SET'}
+                </span>
+              </div>
+              <div className="p-3 rounded-xl bg-stone-50 border border-stone-200">
+                <span className="text-stone-500 block">Client Offline DB:</span>
+                <span className="font-bold text-emerald-800">IndexedDB (Dexie.js) + SW</span>
+              </div>
+              <div className="p-3 rounded-xl bg-stone-50 border border-stone-200">
+                <span className="text-stone-500 block">Backend Storage Mode:</span>
+                <span className={`font-bold ${serviceStatus?.persistent === false ? 'text-amber-700' : 'text-emerald-800'}`}>
+                  {serviceStatus
+                    ? serviceStatus.persistent
+                      ? 'Local Persistent JSON'
+                      : 'Ephemeral /tmp (DATABASE_URL: KEY NOT SET)'
+                    : 'Local JSON / Offline IndexedDB'}
+                </span>
               </div>
               <div className="p-3 rounded-xl bg-stone-50 border border-stone-200">
                 <span className="text-stone-500 block">Knowledge Engine:</span>

@@ -16,8 +16,9 @@ export class SpeechSynthesisService {
   private currentAudioElement: HTMLAudioElement | null = null;
   private audioContext: AudioContext | null = null;
   private isSpeakingActive: boolean = false;
+  private isSpeechPaused: boolean = false;
   private queuedSegments: string[] = [];
-  private currentLanguage: LanguageCode = 'te';
+  private currentLanguage: LanguageCode = 'en';
   private currentSegmentIndex: number = 0;
   private activeUtterance: SpeechSynthesisUtterance | null = null;
   private activeFetchController: AbortController | null = null;
@@ -254,6 +255,7 @@ export class SpeechSynthesisService {
 
     this.queuedSegments = this.splitIntoSentences(text);
     this.currentSegmentIndex = 0;
+    this.isSpeechPaused = false;
 
     if (this.queuedSegments.length === 0) {
       if (this.onEndCallback) this.onEndCallback();
@@ -272,6 +274,7 @@ export class SpeechSynthesisService {
     if (this.currentSegmentIndex >= this.queuedSegments.length) {
       console.log('[Kisan Voice TTS] All speech segments completed successfully.');
       this.isSpeakingActive = false;
+      this.isSpeechPaused = false;
       this.queuedSegments = [];
       this.currentSegmentIndex = 0;
       this.setStatus('Speech completed');
@@ -282,7 +285,17 @@ export class SpeechSynthesisService {
     const segmentText = this.queuedSegments[this.currentSegmentIndex];
     console.log(`[Kisan Voice TTS] Speaking segment ${this.currentSegmentIndex + 1}/${this.queuedSegments.length}: "${segmentText}"`);
 
-    // PRIORITY 1: High-Fidelity Online TTS via /api/tts when online & circuit is closed
+    const matchingVoices = this.getAvailableVoicesForLanguage(this.currentLanguage);
+
+    // PRIORITY 1 (Zero-Key Default for English & Offline): Genuine Browser SpeechSynthesis voice
+    if ((this.currentLanguage === 'en' && (matchingVoices.length > 0 || this.synth)) || (!isOnline && matchingVoices.length > 0)) {
+      const browserSuccess = this.tryPlayBrowserSpeechSynthesis(segmentText, this.currentLanguage, rate, pitch, isOnline);
+      if (browserSuccess) {
+        return;
+      }
+    }
+
+    // PRIORITY 2: Online Indic TTS via /api/tts when online & circuit is closed (and optional fallback)
     if (isOnline && this.isOnlineTtsAvailable()) {
       const onlineSuccess = await this.tryPlayOnlineTTS(segmentText, this.currentLanguage, rate, isOnline);
       if (!this.isSpeakingActive) {
@@ -295,8 +308,7 @@ export class SpeechSynthesisService {
 
     if (!this.isSpeakingActive) return;
 
-    // PRIORITY 2: Genuine Browser Native SpeechSynthesis voice (strictly matching language)
-    const matchingVoices = this.getAvailableVoicesForLanguage(this.currentLanguage);
+    // PRIORITY 3: Browser Native SpeechSynthesis voice for regional languages when online TTS unavailable
     if (matchingVoices.length > 0) {
       const browserSuccess = this.tryPlayBrowserSpeechSynthesis(segmentText, this.currentLanguage, rate, pitch, isOnline);
       if (browserSuccess) {
@@ -554,6 +566,7 @@ export class SpeechSynthesisService {
   public cancel(): void {
     const wasSpeaking = this.isSpeakingActive;
     this.isSpeakingActive = false;
+    this.isSpeechPaused = false;
     this.queuedSegments = [];
     this.currentSegmentIndex = 0;
 
@@ -596,6 +609,32 @@ export class SpeechSynthesisService {
         this.onInterruptedCallback();
       }
     }
+  }
+
+  public pause(): void {
+    if (!this.isSpeaking()) return;
+    this.isSpeechPaused = true;
+    if (this.currentAudioElement && !this.currentAudioElement.paused) {
+      try { this.currentAudioElement.pause(); } catch {}
+    }
+    if (this.synth && this.synth.speaking) {
+      try { this.synth.pause(); } catch {}
+    }
+  }
+
+  public resume(): void {
+    if (!this.isSpeechPaused) return;
+    this.isSpeechPaused = false;
+    if (this.currentAudioElement && this.currentAudioElement.paused) {
+      this.currentAudioElement.play().catch(() => {});
+    }
+    if (this.synth && this.synth.paused) {
+      try { this.synth.resume(); } catch {}
+    }
+  }
+
+  public isPaused(): boolean {
+    return this.isSpeechPaused;
   }
 
   public isSpeaking(): boolean {

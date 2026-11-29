@@ -26,7 +26,7 @@ export class VoiceConversationManager {
   private isSessionActive: boolean = false;
   private isProcessingTurn: boolean = false;
   private isMuted: boolean = false;
-  private currentLanguage: LanguageCode = 'te';
+  private currentLanguage: LanguageCode = 'en';
   private settlingTimer: number | null = null;
   private vadDecayTimer: number | null = null;
   private callbacks: VoiceManagerCallbacks;
@@ -48,7 +48,7 @@ export class VoiceConversationManager {
     ttsStatus: 'Online TTS available'
   };
 
-  constructor(callbacks: VoiceManagerCallbacks, initialLang: LanguageCode = 'te') {
+  constructor(callbacks: VoiceManagerCallbacks, initialLang: LanguageCode = 'en') {
     this.callbacks = callbacks;
     this.currentLanguage = initialLang;
     this.audioManager = new AudioManager();
@@ -405,6 +405,7 @@ export class VoiceConversationManager {
       window.clearTimeout(this.settlingTimer);
       this.settlingTimer = null;
     }
+    this.patchAudioState({ isSpeechPaused: false });
     const wasSpeaking = this.speechSynthesis.isSpeaking();
     this.speechSynthesis.cancel();
     // onInterrupted handles transition -> INTERRUPTED -> LISTENING when wasSpeaking was true
@@ -418,6 +419,18 @@ export class VoiceConversationManager {
         this.transitionState(targetNext, 'manual_stop_speaking_settled');
       }
     }
+  }
+
+  public togglePauseSpeaking(): boolean {
+    if (!this.speechSynthesis.isSpeaking()) return false;
+    if (this.speechSynthesis.isPaused()) {
+      this.speechSynthesis.resume();
+      this.patchAudioState({ isSpeechPaused: false, ttsStatus: 'Speaking' });
+      return false;
+    }
+    this.speechSynthesis.pause();
+    this.patchAudioState({ isSpeechPaused: true, ttsStatus: 'Speech paused' });
+    return true;
   }
 
   public toggleMute(): boolean {

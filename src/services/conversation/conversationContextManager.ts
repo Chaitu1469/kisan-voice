@@ -58,7 +58,7 @@ export class ConversationContextManager {
   public lastTopicCrop: string | null = null;
   public lastTopicItem: string | null = null;
 
-  constructor(language: LanguageCode = 'te', state = 'Andhra Pradesh', district = 'Guntur') {
+  constructor(language: LanguageCode = 'en', state = 'Andhra Pradesh', district = 'Guntur') {
     this.sessionId = `kv-sess-${Date.now()}`;
     this.currentLanguage = language;
     this.context = this.createInitialContext(state, district);

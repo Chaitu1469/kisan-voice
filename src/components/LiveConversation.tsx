@@ -19,7 +19,9 @@ import {
   RefreshCw,
   PanelRightOpen,
   PanelRightClose,
-  Pencil
+  Pencil,
+  Pause,
+  Play
 } from 'lucide-react';
 import {
   AgriculturalRecord,
@@ -42,7 +44,9 @@ interface LiveConversationProps {
   farmSummary: FarmSummary | null;
   syncState: SyncStateSummary;
   onToggleMute: () => void;
+  onTogglePauseSpeaking?: () => void;
   onStopSpeaking: () => void;
+  onRetryMicrophone?: () => void;
   onReplayLastResponse: () => void;
   onReplaySpecificTurn: (text: string) => void;
   onClearChat: () => void;
@@ -63,7 +67,9 @@ export const LiveConversation: React.FC<LiveConversationProps> = ({
   farmSummary,
   syncState,
   onToggleMute,
+  onTogglePauseSpeaking,
   onStopSpeaking,
+  onRetryMicrophone,
   onReplayLastResponse,
   onReplaySpecificTurn,
   onClearChat,
@@ -394,6 +400,14 @@ export const LiveConversation: React.FC<LiveConversationProps> = ({
             {audioState.errorMessage && (
               <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs flex items-center justify-between gap-2">
                 <span>{audioState.errorMessage}</span>
+                {onRetryMicrophone && (
+                  <button
+                    onClick={onRetryMicrophone}
+                    className="px-2.5 py-1 rounded-lg bg-red-700 hover:bg-red-800 text-white font-bold text-[11px] shrink-0"
+                  >
+                    Retry Mic
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -439,6 +453,21 @@ export const LiveConversation: React.FC<LiveConversationProps> = ({
                 >
                   {audioState.isMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
                 </button>
+
+                {onTogglePauseSpeaking && (
+                  <button
+                    onClick={onTogglePauseSpeaking}
+                    disabled={!audioState.isSpeaking}
+                    className={`p-3 rounded-full transition shadow-xs border ${
+                      audioState.isSpeaking
+                        ? 'bg-emerald-100 hover:bg-emerald-200 text-emerald-900 border-emerald-300'
+                        : 'bg-stone-100 text-stone-400 border-stone-200 cursor-not-allowed'
+                    }`}
+                    title={audioState.isSpeechPaused ? 'Resume Spoken Output' : 'Pause Spoken Output'}
+                  >
+                    {audioState.isSpeechPaused ? <Play className="w-4 h-4 fill-current" /> : <Pause className="w-4 h-4" />}
+                  </button>
+                )}
 
                 <button
                   onClick={onStopSpeaking}

@@ -9,17 +9,44 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+const IS_VERCEL = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
 
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '2mb' }));
 
-// Persistent Data Storage
-const DATA_DIR = path.join(__dirname, 'data');
+// JSON parse error middleware (always return clean JSON, never HTML stack traces)
+app.use((err, _req, res, next) => {
+  if (err && err.type === 'entity.parse.failed') {
+    return res.status(400).json({ error: 'Invalid JSON request payload' });
+  }
+  return next(err);
+});
+
+// Storage Adapter:
+// - Local / Docker: persistent JSON file at server/data/farmData.json
+// - Vercel serverless: read-only deployment directory -> /tmp/kisan-voice-data (honestly marked non-persistent unless cloud DB configured)
+const DATA_DIR = IS_VERCEL ? path.join('/tmp', 'kisan-voice-data') : path.join(__dirname, 'data');
 const DATA_FILE = path.join(DATA_DIR, 'farmData.json');
+const STORAGE_PERSISTENT = !IS_VERCEL;
+const STORAGE_MODE = IS_VERCEL
+  ? process.env.DATABASE_URL
+    ? 'ephemeral_tmp_database_url_set'
+    : 'ephemeral_tmp_no_db'
+  : 'local_json_file';
 
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+function ensureDataDir() {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    return true;
+  } catch (e) {
+    console.error('[Server DB] Unable to initialize storage directory:', e.message);
+    return false;
+  }
 }
+
+ensureDataDir();
 
 function loadFarmData() {
   try {
@@ -64,9 +91,12 @@ function loadFarmData() {
 
 function saveFarmData(data) {
   try {
+    ensureDataDir();
     fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2), 'utf-8');
+    return true;
   } catch (e) {
     console.error('[Server DB] Error saving farmData.json:', e.message);
+    return false;
   }
 }
 
@@ -81,7 +111,24 @@ app.get('/api/health', (req, res) => {
     service: 'kisan-voice-api',
     online: true,
     timestamp: new Date().toISOString(),
-    version: '1.0.0'
+    version: '1.0.0',
+    storageMode: STORAGE_MODE,
+    persistent: STORAGE_PERSISTENT,
+    externalTtsKeyStatus: process.env.VOICERSS_API_KEY ? 'CONFIGURED' : 'KEY NOT SET'
+  });
+});
+
+// Honest Storage & Optional Integration Status Endpoint
+app.get('/api/storage/status', (req, res) => {
+  res.json({
+    storageMode: STORAGE_MODE,
+    persistent: STORAGE_PERSISTENT,
+    databaseUrlConfigured: Boolean(process.env.DATABASE_URL),
+    externalTtsKeyStatus: process.env.VOICERSS_API_KEY ? 'CONFIGURED' : 'KEY NOT SET',
+    browserClientStorage: 'IndexedDB (Dexie.js)',
+    note: STORAGE_PERSISTENT
+      ? 'Server records persist to local/Docker JSON file storage alongside browser IndexedDB.'
+      : 'Serverless Vercel runtime has no permanent local disk; client IndexedDB persists farm records on the farmer device.'
   });
 });
 
@@ -247,6 +294,8 @@ app.get('/api/tts/status', (req, res) => {
   const circuitOpen = ttsHealth.circuitOpenUntil > now;
   res.json({
     onlineTtsAvailable: !circuitOpen,
+    browserTtsDefault: true,
+    externalTtsKeyStatus: process.env.VOICERSS_API_KEY ? 'CONFIGURED' : 'KEY NOT SET',
     provider: ttsHealth.lastProvider,
     circuitState: circuitOpen ? 'open' : 'closed',
     retryAfterMs: circuitOpen ? ttsHealth.circuitOpenUntil - now : 0,
@@ -985,18 +1034,34 @@ app.get('*', (req, res) => {
   });
 });
 
-const HOST = process.env.HOST || '127.0.0.1';
-const server = app.listen(PORT, HOST, () => {
-  console.log(`🌾 Kisan Voice Server running at http://${HOST}:${PORT}`);
-});
+const HOST = process.env.HOST || (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
 
-server.on('error', (err) => {
-  if (err.code === 'EACCES' && HOST !== '127.0.0.1') {
-    console.log(`[Server] EACCES on ${HOST}. Falling back to 127.0.0.1:${PORT}...`);
-    app.listen(PORT, '127.0.0.1', () => {
-      console.log(`🌾 Kisan Voice Server running at http://127.0.0.1:${PORT}`);
+if (!IS_VERCEL && process.env.KISAN_SERVER_NO_LISTEN !== '1') {
+  const server = app.listen(PORT, HOST, () => {
+    console.log(`🌾 Kisan Voice Server running at http://${HOST}:${PORT}`);
+  });
+
+  server.on('error', (err) => {
+    if (err.code === 'EACCES' && HOST !== '127.0.0.1') {
+      console.log(`[Server] EACCES on ${HOST}. Falling back to 127.0.0.1:${PORT}...`);
+      app.listen(PORT, '127.0.0.1', () => {
+        console.log(`🌾 Kisan Voice Server running at http://127.0.0.1:${PORT}`);
+      });
+    } else {
+      console.error(`[Server Error] ${err.message}`);
+    }
+  });
+
+  const shutdown = (signal) => {
+    console.log(`[Server] Received ${signal}. Shutting down gracefully...`);
+    server.close(() => {
+      process.exit(0);
     });
-  } else {
-    console.error(`[Server Error] ${err.message}`);
-  }
-});
+  };
+
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
+}
+
+export { app };
+export default app;

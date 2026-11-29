@@ -32,12 +32,29 @@ import { VoiceConversationManager } from './services/voice/voiceConversationMana
 import { ConversationEngine } from './services/conversation/conversationEngine';
 import { connectivityService } from './services/connectivity/connectivityService';
 import { indexedDbService } from './services/storage/indexedDbService';
+import { offlineDatabase } from './services/storage/offlineDatabase';
 import { syncManager } from './services/sync/syncManager';
 import { getLanguageInfo } from './data/languages';
 
+const LANGUAGE_STORAGE_KEY = 'kisan_voice_language';
+const VALID_LANGUAGE_CODES: LanguageCode[] = ['en', 'te', 'hi', 'ta', 'kn', 'mr', 'bn', 'gu', 'pa', 'or'];
+
+function loadSavedLanguage(): LanguageCode {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const saved = window.localStorage.getItem(LANGUAGE_STORAGE_KEY) as LanguageCode | null;
+      if (saved && VALID_LANGUAGE_CODES.includes(saved)) {
+        return saved;
+      }
+    }
+  } catch {}
+  return 'en';
+}
+
 export const App: React.FC = () => {
+  const initialLang = loadSavedLanguage();
   const [activeScreen, setActiveScreen] = useState<'home' | 'conversation'>('home');
-  const [currentLanguage, setCurrentLanguage] = useState<LanguageCode>('te');
+  const [currentLanguage, setCurrentLanguage] = useState<LanguageCode>(initialLang);
   const [selectedState, setSelectedState] = useState<string>('Andhra Pradesh');
   const [selectedDistrict, setSelectedDistrict] = useState<string>('Guntur');
 
@@ -80,7 +97,7 @@ export const App: React.FC = () => {
   const [downloadedPacks, setDownloadedPacks] = useState<KnowledgePack[]>([]);
 
   const conversationEngineRef = useRef<ConversationEngine>(
-    new ConversationEngine('te', 'Andhra Pradesh', 'Guntur')
+    new ConversationEngine(initialLang, 'Andhra Pradesh', 'Guntur')
   );
   const voiceManagerRef = useRef<VoiceConversationManager | null>(null);
 
@@ -128,7 +145,7 @@ export const App: React.FC = () => {
           await processTurnRef.current(text);
         }
       },
-      'te'
+      initialLang
     );
 
     const unsubConn = connectivityService.subscribe((state) => {
@@ -140,6 +157,17 @@ export const App: React.FC = () => {
     const unsubDb = indexedDbService.subscribe(() => {
       indexedDbService.getFarmSummary().then(setFarmSummary).catch(() => {});
     });
+
+    offlineDatabase.settings
+      .get('preferredLanguage')
+      .then((entry: { key: string; value?: LanguageCode } | undefined) => {
+        if (entry?.value && VALID_LANGUAGE_CODES.includes(entry.value) && entry.value !== initialLang) {
+          setCurrentLanguage(entry.value);
+          conversationEngineRef.current.setLanguage(entry.value);
+          voiceManagerRef.current?.setLanguage(entry.value);
+        }
+      })
+      .catch(() => {});
 
     indexedDbService.getDownloadedPacks().then(setDownloadedPacks);
     indexedDbService.getFarmSummary().then(setFarmSummary);
@@ -163,6 +191,12 @@ export const App: React.FC = () => {
     setCurrentLanguage(code);
     conversationEngineRef.current.setLanguage(code);
     voiceManagerRef.current?.setLanguage(code);
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(LANGUAGE_STORAGE_KEY, code);
+      }
+    } catch {}
+    offlineDatabase.settings.put({ key: 'preferredLanguage', value: code }).catch(() => {});
   };
 
   const handleSelectLocation = (stateName: string, districtName: string) => {
@@ -284,7 +318,7 @@ export const App: React.FC = () => {
                   </div>
                 </button>
                 <span className="text-[10px] sm:text-[11px] text-emerald-200/80 font-medium mt-2 text-center">
-                  Continuous Turn-Taking • Half-Duplex Echo Guard
+                  Tap to allow microphone access • Text fallback always ready
                 </span>
               </div>
             </div>
@@ -431,7 +465,9 @@ export const App: React.FC = () => {
           farmSummary={farmSummary}
           syncState={syncState}
           onToggleMute={() => voiceManagerRef.current?.toggleMute()}
+          onTogglePauseSpeaking={() => voiceManagerRef.current?.togglePauseSpeaking()}
           onStopSpeaking={() => voiceManagerRef.current?.stopSpeaking()}
+          onRetryMicrophone={() => voiceManagerRef.current?.recoverFromError()}
           onReplayLastResponse={async () => {
             const last = [...turns].reverse().find((t) => t.speaker === 'assistant');
             if (last) voiceManagerRef.current?.speakResponse(last.text, 'LISTENING');

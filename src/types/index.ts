@@ -151,6 +151,7 @@ export interface AudioState {
   masterState: MasterConversationState;
   isListening: boolean;
   isSpeaking: boolean;
+  isSpeechPaused?: boolean;
   isProcessing: boolean;
   isMuted: boolean;
   speechDetected: boolean;

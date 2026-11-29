@@ -140,6 +140,44 @@ async function runTests() {
   assert(pendingOps.length >= 4, `Pending operations queued in IndexedDB adapter (count: ${pendingOps.length})`);
   assert(pendingOps.every((op) => !!op.idempotencyKey), 'Every queued operation has a UUID idempotencyKey');
 
+  // --- TEST H: English Default + Section 4D Cotton Flow + Section 5 Voice Confirmations ---
+  console.log('\n--- TEST H: English Default, Cotton Diagnosis & Confirmable Voice Commands ---');
+  await indexedDbService.clearFarmData();
+  const vEngine = new ConversationEngine();
+  const helloRes = vEngine.processFarmerTurn('Hello');
+  assert(helloRes.responseText.includes('Hello! Welcome to Kisan Voice'), `ConversationEngine defaults to English (got: "${helloRes.responseText}")`);
+
+  // Section 4D cotton flow
+  const c1 = vEngine.processFarmerTurn('I am growing cotton.');
+  assert(c1.responseText.toLowerCase().includes('cotton') && !c1.isDiagnosticComplete, `Cotton starter follow-up: "${c1.responseText}"`);
+  const c2 = vEngine.processFarmerTurn('The leaves are turning yellow.');
+  assert(c2.responseText.toLowerCase().includes('older') || c2.responseText.toLowerCase().includes('lower'), `Cotton leaf follow-up: "${c2.responseText}"`);
+  const c3 = vEngine.processFarmerTurn('Older leaves.');
+  assert(c3.responseText.toLowerCase().includes('vein') && !c3.isDiagnosticComplete, `Recognized "Older leaves." naturally: "${c3.responseText}"`);
+
+  // Section 5: Add 10 kg urea with confirmation
+  const invAsk = vEngine.processFarmerTurn('Add 10 kilograms of urea to my inventory.');
+  assert(invAsk.expectsConfirmation === true && invAsk.responseText.toLowerCase().includes('should i save this'), `Prompts confirmation for inventory add: "${invAsk.responseText}"`);
+  assert((vEngine.getInventoryItemStock('Urea')?.recordedStock ?? 0) === 0, 'Inventory NOT mutated before Yes confirmation');
+  const invYes = vEngine.processFarmerTurn('Yes');
+  assert(invYes.responseText.includes('Successfully added 10 kilograms of Urea'), `Confirms Urea added: "${invYes.responseText}"`);
+  assert(vEngine.getInventoryItemStock('Urea')?.recordedStock === 10, `Urea stock updated to 10 kg after confirmation (got: ${vEngine.getInventoryItemStock('Urea')?.recordedStock})`);
+
+  // Section 5: Add 2000 rupees farm expense with confirmation
+  const expAsk = vEngine.processFarmerTurn("Add 2000 rupees as today's farm expense.");
+  assert(expAsk.expectsConfirmation === true && expAsk.responseText.includes('2000'), `Prompts confirmation for expense add: "${expAsk.responseText}"`);
+  const expYes = vEngine.processFarmerTurn('Yes');
+  assert(expYes.responseText.includes('2000') && vEngine.getTotalExpenses() === 2000, `Expense ₹2000 recorded after Yes (total: ₹${vEngine.getTotalExpenses()})`);
+
+  // Section 5: Show crop plans, tomorrow schedule, harvest 50 kg cotton
+  vEngine.processFarmerTurn('I want to cultivate 2 acres of cotton');
+  const planView = vEngine.processFarmerTurn('Show my crop plans.');
+  assert(planView.responseText.toLowerCase().includes('cotton') && planView.responseText.includes('2'), `Shows saved Cotton crop plan: "${planView.responseText}"`);
+  const tomRes = vEngine.processFarmerTurn('What activities are scheduled for tomorrow?');
+  assert(tomRes.intent === 'next_steps_query', `Handles tomorrow schedule query: "${tomRes.responseText}"`);
+  const harvRes = vEngine.processFarmerTurn('Record 50 kilograms of harvested cotton.');
+  assert(harvRes.responseText.includes('50 kg') && harvRes.responseText.toLowerCase().includes('cotton'), `Records 50 kg cotton harvest accurately: "${harvRes.responseText}"`);
+
   console.log('\n============================================================');
   console.log(`TOTAL PASSED: ${passed} | TOTAL FAILED: ${failed}`);
   console.log('============================================================\n');
