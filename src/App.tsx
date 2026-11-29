@@ -183,7 +183,7 @@ export const App: React.FC = () => {
       unsubConn();
       unsubSync();
       unsubDb();
-      voiceManagerRef.current?.endSession();
+      voiceManagerRef.current?.destroy();
     };
   }, []);
 
@@ -516,6 +516,9 @@ export const App: React.FC = () => {
       {isSettingsModalOpen && (
         <SettingsModal
           language={currentLanguage}
+          connectivity={connectivity}
+          syncState={syncState}
+          audioState={audioState}
           onTestSpeakers={() => voiceManagerRef.current?.speechSynthesis.testSpeakers()}
           onClose={() => setIsSettingsModalOpen(false)}
         />

@@ -79,6 +79,11 @@ NODE_ENV=development
 HOST=0.0.0.0
 PORT=5000
 
+# Optional External AI Provider (/api/chat) — optional, falls back cleanly when unset
+GEMINI_API_KEY=
+OPENAI_API_KEY=
+AI_PROVIDER_API_KEY=
+
 # Optional External TTS Provider (Browser SpeechSynthesis works with no key)
 VOICERSS_API_KEY=
 
@@ -105,6 +110,10 @@ When internet is disconnected:
 - Confirmed transactions save locally as `"Saved on this device"` and sync automatically via `/api/sync/operations` once `/api/health` is reachable again.
 - Live weather and online Web Speech ASR explicitly report offline unavailability instead of faking responses.
 
+- **Multi-Tab & Multi-User Isolation**:
+  - Cross-tab microphone coordination lock (`MicLockManager` using `BroadcastChannel` + `localStorage` lease with stale lock recovery) prevents multiple tabs from fighting over the microphone simultaneously.
+  - Per-farmer session isolation via `X-Farmer-Id` keeps farms, crops, inventory, expenses, and purchases scoped per farmer session (switchable inside **Settings**).
+
 ---
 
 ## 9. Backend API Overview
@@ -113,6 +122,8 @@ When internet is disconnected:
 |---|---|
 | `GET /api/health` | Backend health, storage mode & optional TTS key status |
 | `GET /api/storage/status` | Storage persistence mode (`local_json_file` vs Vercel ephemeral `/tmp`) |
+| `GET /api/ai/status` | Optional external AI provider key configuration status (`KEY SET` / `KEY NOT SET`) |
+| `POST /api/chat` | Optional external AI provider conversation endpoint (returns HTTP 503 `KEY_NOT_SET` when unconfigured) |
 | `GET /api/tts/status` | Online TTS provider & circuit-breaker health (`KEY NOT SET` when unconfigured) |
 | `GET /api/tts` | Optional server-side TTS synthesis (`?text=...&lang=en\|te\|hi...`) |
 | `GET /api/advisories` | Curated ICAR/ANGRAU crop advisories |
@@ -162,6 +173,10 @@ And unit/scenario suites (bundled via `esbuild`):
 - `test/masterE2EVerification.test.js`
 - `test/halfDuplexTurn.test.js`
 - `test/voiceStateAndOfflineSync.test.js`
+- `test/hackathonAuditSuite.test.js`
+- `test/masterDeployAndVoiceCheck.mjs`
+
+See [`TESTING.md`](./TESTING.md) for the detailed test report and known limitations.
 
 ---
 

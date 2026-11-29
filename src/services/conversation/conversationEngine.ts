@@ -19,12 +19,14 @@ import {
   LanguageCode
 } from '../../types';
 import { AGRICULTURAL_KNOWLEDGE, searchKnowledgeBase } from '../../data/agriculturalKnowledge';
+import { VERIFIED_AGRI_SCHEMES, OFFICIAL_MARKET_PORTALS } from '../../data/verifiedAgriSchemes';
 import { cropPlanningService } from '../farm/cropPlanningService';
 import { farmEvaluationService } from '../farm/farmEvaluationService';
 import { inventoryService } from '../farm/inventoryService';
 import { indexedDbService } from '../storage/indexedDbService';
 import { generateUUID } from '../storage/offlineDatabase';
 import { weatherService } from '../weather/weatherService';
+import { farmerSessionService } from '../session/farmerSessionService';
 import { ConversationContextManager } from './conversationContextManager';
 
 export interface ProcessedResponse {
@@ -274,7 +276,52 @@ export class ConversationEngine {
       return { responseText: msg, isDiagnosticComplete: true, intent: 'weather_query' };
     }
 
-    return this.processFarmerTurn(farmerSpeech, isOffline);
+    const syncRes = this.processFarmerTurn(farmerSpeech, isOffline);
+
+    // If local deterministic NLU couldn't resolve an unexpected general/agricultural query and online,
+    // query configured optional backend AI provider (/api/chat). Never fabricates if KEY NOT SET.
+    if (
+      !isOffline &&
+      syncRes.intent === 'unclear' &&
+      typeof fetch === 'function'
+    ) {
+      try {
+        const controller = new AbortController();
+        const tid = setTimeout(() => controller.abort(), 7500);
+        const aiRes = await fetch('/api/chat', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...farmerSessionService.getHeaders()
+          },
+          body: JSON.stringify({
+            message: farmerSpeech,
+            language: this.currentLanguage,
+            history: this.ctxManager.history.slice(-6).map((t) => ({ speaker: t.speaker, text: t.text })),
+            farmContext: {
+              activeCrop: this.context.activeCrop,
+              district: this.ctxManager.activeFarm?.district || this.context.district,
+              state: this.ctxManager.activeFarm?.state || this.context.state
+            }
+          }),
+          signal: controller.signal
+        });
+        clearTimeout(tid);
+        if (aiRes.ok) {
+          const data = await aiRes.json();
+          if (data?.available && data?.reply) {
+            // Replace the generic fallback assistant turn with the verified AI reply
+            if (this.ctxManager.history.length > 0 && this.ctxManager.history[this.ctxManager.history.length - 1].speaker === 'assistant') {
+              this.ctxManager.history.pop();
+            }
+            this.addAssistantTurn(data.reply);
+            return { responseText: data.reply, isDiagnosticComplete: true, intent: 'agricultural' };
+          }
+        }
+      } catch {}
+    }
+
+    return syncRes;
   }
 
   /**
@@ -343,16 +390,71 @@ export class ConversationEngine {
     }
 
     // 4. High-Priority Explicit Commands & Queries (Support seamless topic switching!)
+    const controlRes = this.checkConversationControlAndMeta(textLower, textTrimmed);
+    if (controlRes) {
+      if (
+        controlRes.intent === 'identity' ||
+        controlRes.intent === 'greeting'
+      ) {
+        this.context.pendingClarification = null;
+      }
+      return this.finalizeIntent(controlRes);
+    }
+
     const explicitCommandResponse = this.checkExplicitFarmCommands(textLower, textTrimmed);
-    if (explicitCommandResponse) return this.finalizeIntent(explicitCommandResponse);
+    if (explicitCommandResponse) {
+      this.context.pendingClarification = null;
+      return this.finalizeIntent(explicitCommandResponse);
+    }
+
+    // Explicit Crop Switching ("Switch to paddy crop", "Change crop to cotton")
+    if (
+      textLower.includes('switch to') ||
+      textLower.includes('change crop to') ||
+      textLower.includes('change my crop to') ||
+      textLower.includes('now growing') ||
+      textLower.includes('switched to')
+    ) {
+      const prevCrop = this.context.activeCrop;
+      this.detectCrop(textLower);
+      if (this.context.activeCrop && this.context.activeCrop !== prevCrop) {
+        const crop = this.context.activeCrop;
+        this.context.pendingClarification = null;
+        this.context.detectedProblem = null;
+        this.context.questionsAsked = [];
+        this.context.symptomsConfirmed = [];
+        this.ctxManager.lastTopicCrop = crop;
+        const msg = this.getLocalizedText({
+          en: `Switched your active crop context to ${crop}. How can I help with your ${crop.toLowerCase()} crop?`,
+          te: `మీ ప్రస్తుత పంటను ${crop} కు మార్చాను. మీ ${crop} పంట గురించి ఏం సహాయం చేయమంటారు?`,
+          hi: `आपकी सक्रिय फसल अब ${crop} पर बदल दी गई है। अपनी ${crop} फसल के बारे में क्या मदद चाहिए?`
+        });
+        this.addAssistantTurn(msg);
+        return this.finalizeIntent({ responseText: msg, isDiagnosticComplete: true, intent: 'agricultural' });
+      }
+    }
 
     // Explicit Crop Planning Questions & Statements (e.g. "Show my crop plans", "How much seed do I need?", "I want to cultivate chilli")
     const planRes = this.checkCropPlanningIntent(textLower, textTrimmed);
-    if (planRes) return this.finalizeIntent(planRes);
+    if (planRes) {
+      this.context.pendingClarification = null;
+      return this.finalizeIntent(planRes);
+    }
 
-    // 5. Diagnostic Clarification Follow-up
+    // Schemes, Market/Mandi Prices, General Agri Topics & Everyday Questions
+    const domainOrGeneralRes = this.checkSchemesMarketGeneralAgriAndEveryday(textLower, textTrimmed, isOffline);
+    if (domainOrGeneralRes) {
+      this.context.pendingClarification = null;
+      return this.finalizeIntent(domainOrGeneralRes);
+    }
+
+    // 5. Diagnostic Clarification Follow-up (auto-clears if the farmer changes topic)
     if (this.context.pendingClarification) {
-      return this.finalizeIntent(this.handleClarificationResponse(textLower, isOffline));
+      if (this.isExplicitTopicSwitch(textLower, textTrimmed)) {
+        this.context.pendingClarification = null;
+      } else {
+        return this.finalizeIntent(this.handleClarificationResponse(textLower, isOffline));
+      }
     }
 
     // 6. Active Pending Slot Question (Onboarding, Crop Area, District, Irrigation, Variety, Purchase, Usage)
@@ -428,11 +530,11 @@ export class ConversationEngine {
       return this.finalizeIntent(this.handleAgriculturalDiagnosisMatches(matches, textLower));
     }
 
-    // 12. Conversational Fallback
+    // 12. Conversational Fallback (Honest about scope without blocking everyday interaction)
     const fallbackResponse = this.getLocalizedText({
-      en: 'I am listening. You can tell me about your farm acres, crops, purchases, fertilizer usage, harvest, sales, weather, or ask any crop disease question.',
-      te: 'నేను వింటున్నాను. మీ పొలం, పంట ప్రణాళిక, కొనుగోళ్లు, ఎరువుల వాడకం, దిగుబడి, అమ్మకాలు లేదా పంట సమస్యల గురించి అడగవచ్చు.',
-      hi: 'मैं सुन रहा हूँ। आप अपनी जमीन, फसल योजना, खरीद, खाद उपयोग, तुड़ाई, बिक्री, मौसम या फसल रोगों के बारे में बात कर सकते हैं।'
+      en: 'I want to answer accurately rather than guess. I specialize in Indian farming (crops, pests, soil, irrigation, weather, farm inventory/expenses, and government schemes). Could you share a bit more detail, or ask me anything about your farm or crop?',
+      te: 'ఖచ్చితమైన సమాచారం ఇవ్వాలనుకుంటున్నాను. పంటలు, చీడపీడలు, మట్టి, నీటిపారుదల, వాతావరణం, పొలం ఖర్చులు లేదా ప్రభుత్వ పథకాల గురించి అడగండి లేదా మరికొంత వివరించండి.',
+      hi: 'मैं सटीक जानकारी देना चाहता हूँ। कृपया अपनी फसल, कीट-रोग, मिट्टी, सिंचाई, मौसम, खेती के खर्च या सरकारी योजनाओं के बारे में थोड़ा और विस्तार से पूछें।'
     });
 
     this.addAssistantTurn(fallbackResponse);
@@ -460,6 +562,16 @@ export class ConversationEngine {
       textLower.includes('actually') ||
       textLower.includes('instead') ||
       textLower.includes('switch to') ||
+      textLower.includes('change crop') ||
+      textLower.includes('scheme') ||
+      textLower.includes('market price') ||
+      textLower.includes('mandi') ||
+      textLower.includes('i spent') ||
+      textLower.includes('i bought') ||
+      textLower.includes('thank') ||
+      textLower.includes('goodbye') ||
+      textLower.includes('how are you') ||
+      textLower.includes('capital of india') ||
       textLower.includes('how much money') ||
       textLower.includes('total expense')
     );
@@ -475,6 +587,252 @@ export class ConversationEngine {
       rawText.includes('मौसम') ||
       rawText.includes('बारिश')
     );
+  }
+
+  private checkConversationControlAndMeta(textLower: string, rawText: string): ProcessedResponse | null {
+    // 1. Repeat previous assistant answer
+    if (
+      textLower.includes('repeat') ||
+      textLower.includes('say that again') ||
+      textLower.includes('come again') ||
+      rawText.includes('మళ్ళీ చెప్పు') ||
+      rawText.includes('फिर से बताओ') ||
+      rawText.includes('दोहराएं')
+    ) {
+      const lastAssistant = [...this.ctxManager.history].reverse().find((t) => t.speaker === 'assistant');
+      const msg = lastAssistant
+        ? lastAssistant.text
+        : this.getLocalizedText({
+            en: 'Nothing has been answered yet in this session. How can I help with your farm today?',
+            te: 'ఈ సెషన్‌లో ఇంకా సమాధానం ఏమీ లేదు. మీ వ్యవసాయ ప్రశ్న అడగండి.',
+            hi: 'इस सत्र में अभी तक कोई पिछला उत्तर नहीं है। आप अपनी खेती से जुड़ा सवाल पूछ सकते हैं।'
+          });
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: false, intent: 'greeting' };
+    }
+
+    // 2. Simplify / explain again in simple words
+    if (
+      textLower.includes('simple words') ||
+      textLower.includes('explain again') ||
+      textLower.includes('simpler') ||
+      textLower.includes('in simple') ||
+      textLower.includes('what does that mean')
+    ) {
+      const lastAssistant = [...this.ctxManager.history].reverse().find((t) => t.speaker === 'assistant');
+      let msg = '';
+      if (lastAssistant) {
+        const cleanSummary = lastAssistant.text.split(/(?<!\b\d)\.(?:\s+|$)|[!?](?:\s|$)/)[0]?.trim() || lastAssistant.text;
+        const isCropDiagnosis =
+          /leaf|leaves|deficiency|spray|pest|blight|curl|borer|fungus|wilt/i.test(lastAssistant.text);
+        msg = this.getLocalizedText({
+          en: isCropDiagnosis
+            ? `In simple steps: ${cleanSummary}. Check the plant or field moisture first, keep dosage safe, and confirm with your local agricultural officer or KVK (1800-180-1551) if symptoms spread.`
+            : `In simple words: ${cleanSummary}. Tell me if you want more details on any point.`,
+          te: `సరళంగా చెప్పాలంటే: ${cleanSummary}. మరిన్ని వివరాల కోసం అడగండి లేదా అవసరమైతే KVK (1800-180-1551) సలహా తీసుకోండి.`,
+          hi: `सरल शब्दों में: ${cleanSummary}। अधिक जानकारी के लिए पूछें या जरूरत पड़ने पर KVK (1800-180-1551) से संपर्क करें।`
+        });
+      } else {
+        msg = this.getLocalizedText({
+          en: 'Tell me your crop, symptom, or farm task and I will explain it clearly step by step.',
+          te: 'మీ పంట లేదా సమస్య చెప్పండి, నేను సులభంగా వివరిస్తాను.',
+          hi: 'अपनी फसल या सवाल बताएं, मैं आसान भाषा में समझाऊंगा।'
+        });
+      }
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: false, intent: 'agricultural' };
+    }
+
+    // 3. What can you do? / Capabilities help
+    if (
+      textLower.includes('what can you do') ||
+      textLower.includes('how can you help') ||
+      textLower.trim() === 'help' ||
+      rawText.includes('మీరు ఏం చేయగలరు') ||
+      rawText.includes('क्या कर सकते')
+    ) {
+      const msg = this.getLocalizedText({
+        en: 'I can help you with crop health questions, fertilizer and irrigation advice, weather updates, government schemes (like PM-KISAN and PMFBY), crop planning, tracking purchases/inventory/expenses, and everyday questions — both by voice and offline text.',
+        te: 'నేను పంట ఆరోగ్యం, ఎరువులు, నీటిపారుదల, వాతావరణం, ప్రభుత్వ పథకాలు, పొలం ఖర్చులు మరియు నిల్వల నిర్వహణలో వాయిస్ మరియు ఆఫ్‌లైన్ టెక్స్ట్ ద్వారా సహాయం చేస్తాను.',
+        hi: 'मैं फसल रोग, खाद-सिंचाई सलाह, मौसम, सरकारी योजनाओं (PM-KISAN, PMFBY), और खेत की इन्वेंट्री व खर्च के हिसाब में आवाज और ऑफलाइन टेक्स्ट से मदद कर सकता हूँ।'
+      });
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: false, intent: 'identity' };
+    }
+
+    // 4. Goodbye / Sign-off
+    const cleanBye = textLower.replace(/[!.,?]/g, '').trim();
+    if (
+      cleanBye === 'bye' ||
+      cleanBye === 'goodbye' ||
+      textLower.includes('goodbye') ||
+      textLower.includes('bye bye') ||
+      textLower.includes('see you later') ||
+      rawText.includes('వీడ్కోలు') ||
+      rawText.includes('अलविदा')
+    ) {
+      const msg = this.getLocalizedText({
+        en: 'Goodbye! Wishing you a healthy harvest. Your farm records remain safely stored on your device.',
+        te: 'వీడ్కోలు! మీ పంటలు బాగా పండాలని కోరుకుంటున్నాను. మీ పొలం రికార్డులు సురక్షితంగా భద్రపరచబడ్డాయి.',
+        hi: 'नमस्ते और अलविदा! आपकी अच्छी फसल की शुभकामनाएं। आपके खेत के रिकॉर्ड सुरक्षित हैं।'
+      });
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: false, intent: 'greeting' };
+    }
+
+    // 5. Follow-up "What should I do?" during/after active crop problem discussion
+    if (
+      (textLower === 'what should i do?' ||
+        textLower === 'what should i do' ||
+        textLower.includes('what should i do for') ||
+        textLower.includes('what to do for this')) &&
+      (this.context.detectedProblem || this.context.pendingClarification)
+    ) {
+      const crop = this.context.activeCrop || 'crop';
+      if (this.context.detectedProblem) {
+        const rec = AGRICULTURAL_KNOWLEDGE.find(
+          (r) =>
+            r.problemName.en.toLowerCase() === this.context.detectedProblem!.toLowerCase() ||
+            r.crop.toLowerCase() === crop.toLowerCase()
+        );
+        if (rec) {
+          return this.generateDirectDiagnosis(rec);
+        }
+      }
+      const msg = this.getLocalizedText({
+        en: `For your ${crop.toLowerCase()}, check soil drainage and leaf undersides first before applying any chemical spray, and follow ICAR / KVK guidance for safe dosages.`,
+        te: `మీ ${crop} పంటకు మందు పిచికారీ చేసే ముందు మట్టి తేమ మరియు ఆకుల అడుగు భాగాన్ని పరిశీలించి KVK సూచనలు పాటించండి.`,
+        hi: `अपनी ${crop} फसल में किसी भी दवा से पहले मिट्टी की नमी और पत्तियों की जांच करें और सुरक्षित मात्रा के लिए KVK से पुष्टि करें।`
+      });
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: false, intent: 'agricultural' };
+    }
+
+    return null;
+  }
+
+  private checkSchemesMarketGeneralAgriAndEveryday(
+    textLower: string,
+    rawText: string,
+    _isOffline: boolean
+  ): ProcessedResponse | null {
+    // 1. Indian Government Agricultural Schemes (traceable portals, no fabricated eligibility)
+    const isSchemeQuery =
+      textLower.includes('scheme') ||
+      textLower.includes('schemes') ||
+      textLower.includes('pm kisan') ||
+      textLower.includes('pm-kisan') ||
+      textLower.includes('fasal bima') ||
+      textLower.includes('pmfby') ||
+      textLower.includes('subsidy') ||
+      textLower.includes('soil health card') ||
+      textLower.includes('kisan credit card') ||
+      textLower.includes('kcc') ||
+      rawText.includes('ప్రభుత్వ పథకాలు') ||
+      rawText.includes('పథకం') ||
+      rawText.includes('సబ్సిడీ') ||
+      rawText.includes('सरकारी योजना') ||
+      rawText.includes('योजनाएं') ||
+      rawText.includes('सब्सिडी');
+
+    if (isSchemeQuery) {
+      const specific = VERIFIED_AGRI_SCHEMES.find((s) => s.keywords.some((kw) => textLower.includes(kw)));
+      if (specific) {
+        const desc = this.getLocalizedText(specific.shortDesc);
+        const msg = `${specific.name}: ${desc} Official portal: ${specific.officialPortal}`;
+        this.addAssistantTurn(msg);
+        return { responseText: msg, isDiagnosticComplete: true, intent: 'agricultural' };
+      }
+
+      const listMsg = this.getLocalizedText({
+        en: `Key official central schemes for Indian farmers: 1. PM-KISAN (pmkisan.gov.in) for income support, 2. PMFBY (pmfby.gov.in) for crop insurance, 3. Soil Health Card (soilhealth.dac.gov.in), and 4. Kisan Credit Card (KCC) through banks. Note: Check your personal eligibility and active dates on the official portals or local CSC — I do not fabricate live beneficiary status.`,
+        te: `భారతదేశ రైతులకు ముఖ్యమైన పథకాలు: 1. PM-KISAN (pmkisan.gov.in), 2. పంట బీమా PMFBY (pmfby.gov.in), 3. భూసార కార్డు (soilhealth.dac.gov.in), 4. కిసాన్ క్రెడిట్ కార్డు (KCC). అర్హత వివరాలను అధికారిక పోర్టల్ లేదా సమీప CSC లో తనిఖీ చేయండి.`,
+        hi: `किसानों के लिए प्रमुख सरकारी योजनाएं: 1. PM-KISAN (pmkisan.gov.in), 2. फसल बीमा PMFBY (pmfby.gov.in), 3. मृदा स्वास्थ्य कार्ड (soilhealth.dac.gov.in), और 4. किसान क्रेडिट कार्ड (KCC)। कृपया अपनी पात्रता की जांच आधिकारिक पोर्टल या CSC से करें।`
+      });
+      this.addAssistantTurn(listMsg);
+      return { responseText: listMsg, isDiagnosticComplete: true, intent: 'agricultural' };
+    }
+
+    // 2. Market / Mandi Prices (Honest live limitation — never invent prices!)
+    if (
+      textLower.includes('market price') ||
+      textLower.includes('mandi') ||
+      textLower.includes('msp') ||
+      textLower.includes('crop price') ||
+      textLower.includes('rate today')
+    ) {
+      const msg = this.getLocalizedText({
+        en: `Live mandi prices cannot currently be verified automatically in local mode without a configured market feed, and I will never guess prices. Please check today's official rates on ${OFFICIAL_MARKET_PORTALS.enam} or ${OFFICIAL_MARKET_PORTALS.agmarknet}, or call Kisan Call Centre at ${OFFICIAL_MARKET_PORTALS.kccHelpline}.`,
+        te: `లైవ్ మార్కెట్ ధరలు ప్రస్తుతం ఆటోమేటిక్‌గా అందుబాటులో లేవు. దయచేసి ${OFFICIAL_MARKET_PORTALS.enam} లేదా ${OFFICIAL_MARKET_PORTALS.agmarknet} లో తాజా ధరలు చూడండి లేదా ${OFFICIAL_MARKET_PORTALS.kccHelpline} కు కాల్ చేయండి.`,
+        hi: `वर्तमान में लाइव मंडी भाव स्वचालित रूप से सत्यापित नहीं हो सकते। कृपया आज के आधिकारिक मंडी भाव ${OFFICIAL_MARKET_PORTALS.enam} या ${OFFICIAL_MARKET_PORTALS.agmarknet} पर देखें, या ${OFFICIAL_MARKET_PORTALS.kccHelpline} पर कॉल करें।`
+      });
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: true, intent: 'agricultural' };
+    }
+
+    // 3. Soil Health, Organic Farming, Grain Storage, Livestock, Equipment (General Agronomic Guidance)
+    if (textLower.includes('soil') && !textLower.includes('moisture')) {
+      const msg = this.getLocalizedText({
+        en: 'Healthy soil starts with testing NPK and pH every 2 years through a Soil Health Card center (soilhealth.dac.gov.in). Add well-decomposed FYM or compost and avoid excessive urea before soil test confirmation.',
+        te: 'మంచి నేల ఆరోగ్యం కోసం ప్రతి 2 సంవత్సరాలకు మట్టి పరీక్ష చేయించి, సేంద్రియ ఎరువు లేదా పశువుల ఎరువు వాడండి.',
+        hi: 'स्वस्थ मिट्टी के लिए हर 2 साल में मृदा स्वास्थ्य कार्ड केंद्र से जांच कराएं और गोबर/कम्पोस्ट खाद का उपयोग करें।'
+      });
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: true, intent: 'agricultural' };
+    }
+
+    if (textLower.includes('organic') || textLower.includes('vermicompost') || textLower.includes('natural farming')) {
+      const msg = this.getLocalizedText({
+        en: 'For organic & natural farming, use well-cured compost/vermicompost, Trichoderma seed treatment, pheromone traps, and neem-based (Azadirachtin) sprays instead of synthetic chemicals. Contact your local KVK for region-specific organic transition schedules.',
+        te: 'సేంద్రియ వ్యవసాయంలో వర్మీకంపోస్ట్, ట్రైకోడెర్మా విత్తన శుద్ధి, లింగాకర్షక బుట్టలు మరియు వేపనూనె పిచికారీ ఉపయోగించండి.',
+        hi: 'जैविक खेती में वर्मीकम्पोस्ट, ट्राइकोडर्मा बीज उपचार, फेरोमोन ट्रैप और नीम आधारित छिड़काव का उपयोग करें।'
+      });
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: true, intent: 'agricultural' };
+    }
+
+    if (textLower.includes('storage') || textLower.includes('store grain') || textLower.includes('godown')) {
+      const msg = this.getLocalizedText({
+        en: 'For safe post-harvest storage, dry grain cleanly to 12-14% moisture before bagging, keep bags off concrete floors using wooden pallets, and inspect weekly for storage weevils.',
+        te: 'ధాన్యాన్ని నిల్వ చేసే ముందు 12-14% తేమ వరకు ఆరబెట్టి, నేలపై కాకుండా చెక్క పలకలపై భద్రపరచండి.',
+        hi: 'सुरक्षित भंडारण के लिए अनाज को 12-14% नमी तक सुखाएं और बोरियों को लकड़ी के तख्तों पर रखें।'
+      });
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: true, intent: 'agricultural' };
+    }
+
+    if (textLower.includes('cow') || textLower.includes('buffalo') || textLower.includes('dairy') || textLower.includes('livestock') || textLower.includes('goat')) {
+      const msg = this.getLocalizedText({
+        en: 'For dairy and livestock care, provide clean drinking water, balanced green + dry fodder with mineral mixture, and keep vaccination schedules up to date with your nearest veterinary dispensary.',
+        te: 'పశుపోషణలో శుభ్రమైన త్రాగునీరు, పచ్చి-ఎండు మేత మరియు సమీప పశువైద్యశాల ద్వారా టీకాలు తప్పనిసరిగా వేయించండి.',
+        hi: 'पशुपालन में स्वच्छ पानी, हरा-सूखा चारा व खनिज मिश्रण दें, और नजदीकी पशु चिकित्सालय से टीकाकरण कराएं।'
+      });
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: true, intent: 'agricultural' };
+    }
+
+    // 4. Ordinary Everyday / General Questions (Honest local capabilities when AI key not configured)
+    if (textLower.includes('what day is today') || textLower.includes("today's date") || textLower.includes('what is the date')) {
+      const todayStr = new Date().toLocaleDateString('en-IN', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+      const msg = `Today is ${todayStr}. How can I help with your farming or general tasks today?`;
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: true, intent: 'general' };
+    }
+
+    if (textLower.includes('what time is it') || textLower.includes('current time')) {
+      const timeStr = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+      const msg = `The current time is ${timeStr}. Let me know whenever you want to log farm work or ask a question.`;
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: true, intent: 'general' };
+    }
+
+    if (textLower.includes('capital of india')) {
+      const msg = 'The capital of India is New Delhi. Whenever you are ready, I can also help with your crops, weather, schemes, or farm records!';
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: true, intent: 'general' };
+    }
+
+    return null;
   }
 
   private checkExplicitFarmCommands(textLower: string, rawText: string): ProcessedResponse | null {
@@ -1561,12 +1919,21 @@ export class ConversationEngine {
       }
     }
 
-    // 2. "Add 2000 rupees as today's farm expense"
+    // 2. "Add 2000 rupees as today's farm expense" or "I spent 500 rupees on seeds today"
+    const isGenericSpent =
+      textLower.includes('spent') &&
+      !textLower.includes('irrigat') &&
+      !textLower.includes('labour') &&
+      !textLower.includes('worker') &&
+      !textLower.includes('weeding') &&
+      !textLower.includes('spray');
+
     const isExpenseAdd =
-      (textLower.includes('add') || textLower.includes('record') || textLower.includes('log')) &&
-      textLower.includes('expense') &&
-      !textLower.includes('show') &&
-      !textLower.includes('how much');
+      isGenericSpent ||
+      ((textLower.includes('add') || textLower.includes('record') || textLower.includes('log')) &&
+        textLower.includes('expense') &&
+        !textLower.includes('show') &&
+        !textLower.includes('how much'));
 
     if (isExpenseAdd) {
       const cost = extractCostRupees(textLower, rawText);
@@ -2784,10 +3151,39 @@ export class ConversationEngine {
     }
 
     const isCorrection =
-      (textLower.includes('no') || textLower.includes('not') || rawText.includes('కాదు') || rawText.includes('లేదు') || rawText.includes('नहीं')) &&
-      (textLower.includes('said') || textLower.includes('meant') || textLower.includes('change') || rawText.includes('అన్నాను') || rawText.includes('చెప్పాను') || rawText.includes('कहा था'));
+      textLower.includes('actually') ||
+      textLower.includes('i meant') ||
+      ((textLower.includes('no') || textLower.includes('not') || rawText.includes('కాదు') || rawText.includes('లేదు') || rawText.includes('नहीं')) &&
+        (textLower.includes('said') || textLower.includes('meant') || textLower.includes('change') || rawText.includes('అన్నాను') || rawText.includes('చెప్పాను') || rawText.includes('कहा था')));
 
     if (!isCorrection) return null;
+
+    // Expense / Rupee Cost Correction ("Actually I meant 200 rupees")
+    if (textLower.includes('rupee') || textLower.includes('rs') || textLower.includes('₹') || (this.ctxManager.lastOperation && this.ctxManager.lastOperation.originalQuantity === undefined)) {
+      const amountVal = extractCostRupees(textLower, rawText) ?? (textLower.match(/\b(\d+)\b/) ? parseFloat(textLower.match(/\b(\d+)\b/)![1]) : null);
+      if (amountVal !== null && amountVal > 0) {
+        if (this.ctxManager.lastOperation?.type === 'purchase' && this.purchases.length > 0) {
+          const pur = this.purchases.find((p) => p.id === this.ctxManager.lastOperation!.id) || this.purchases[this.purchases.length - 1];
+          if (pur) {
+            pur.totalCost = amountVal;
+            indexedDbService.recordPurchase(pur).catch(() => {});
+          }
+        } else if (this.activities.length > 0) {
+          const act = (this.ctxManager.lastOperation && this.activities.find((a) => a.id === this.ctxManager.lastOperation!.id)) || this.activities[this.activities.length - 1];
+          if (act) {
+            act.cost = amountVal;
+            indexedDbService.recordActivity(act).catch(() => {});
+          }
+        }
+        const msg = this.getLocalizedText({
+          en: `I have updated your last recorded expense to ₹${amountVal} as requested.`,
+          te: `మీరు చెప్పినట్లుగా చివరి ఖర్చును ₹${amountVal} కు సవరించి నవీకరించాను.`,
+          hi: `आपके कहे अनुसार अंतिम खर्च को सुधारकर ₹${amountVal} कर दिया गया है।`
+        });
+        this.addAssistantTurn(msg);
+        return { responseText: msg, isDiagnosticComplete: true, intent: 'farm_record_correction' };
+      }
+    }
 
     const match = textLower.match(/(\d+(\.\d+)?)\s*(kg|kilograms|కిలో|కేజీ|किलो)/i) || textLower.match(/\b(\d+)\b/);
     const correctedQty = match ? parseFloat(match[1]) : 3.0;
@@ -2917,6 +3313,23 @@ export class ConversationEngine {
           this.addAssistantTurn(responseText);
           return { responseText, suggestedFollowUp: 'veins_green', isDiagnosticComplete: false, intent: 'agricultural' };
         }
+      }
+    }
+
+    if (clarificationType === 'veins_green') {
+      const mentionsOnlyYellowOrNoSpots =
+        textLower.includes('only yellow') ||
+        textLower.includes('just yellow') ||
+        (textLower.includes('no') && !textLower.includes('green'));
+      if (mentionsOnlyYellowOrNoSpots) {
+        this.context.detectedProblem = null;
+        const msg = this.getLocalizedText({
+          en: 'Thank you. Yellowing alone can have several possible causes, including nutrient deficiencies (Nitrogen or Magnesium), waterlogging/moisture stress, or root issues. Before applying treatment, inspect the soil drainage, leaf undersides, and verify with your local KVK or Soil Health Card report.',
+          te: 'ధన్యవాదాలు. కేవలం ఆకులు పసుపుగా మారడానికి పోషక లోపం, నీటి ఎద్దడి/మురుగు నీరు నిల్వ లేదా వేరు సమస్యలు వంటి అనేక కారణాలు ఉండవచ్చు. మందులు వాడే ముందు నేల తేమను పరిశీలించి సమీప KVK నిపుణులను సంప్రదించండి.',
+          hi: 'धन्यवाद। केवल पीलेपन के कई कारण हो सकते हैं जैसे पोषक तत्वों की कमी, जलभराव या नमी का तनाव, या जड़ समस्या। उपचार से पहले खेत की नमी जांचें और नजदीकी KVK विशेषज्ञ से सलाह लें।'
+        });
+        this.addAssistantTurn(msg);
+        return { responseText: msg, isDiagnosticComplete: true, intent: 'agricultural' };
       }
     }
 

@@ -628,41 +628,48 @@ export function searchKnowledgeBase(
   
   // Scoring matches
   const results = AGRICULTURAL_KNOWLEDGE.map((record) => {
-    let score = 0;
+    let contentScore = 0;
+
+    // Check keywords
+    record.keywords.forEach((kw) => {
+      if (cleanQuery.includes(kw.toLowerCase())) {
+        contentScore += 20;
+      }
+    });
+
+    // Check problem names in all languages
+    if (record.problemName.en.toLowerCase().includes(cleanQuery)) contentScore += 30;
+    if (record.problemName.te.includes(cleanQuery)) contentScore += 35;
+    if (record.problemName.hi.includes(cleanQuery)) contentScore += 35;
+
+    // Check symptoms
+    record.symptoms.en.forEach((s) => {
+      if (cleanQuery.split(' ').some((word) => word.length > 3 && s.toLowerCase().includes(word))) {
+        contentScore += 10;
+      }
+    });
+    record.symptoms.te.forEach((s) => {
+      if (cleanQuery.split(' ').some((word) => word.length > 2 && s.includes(word))) {
+        contentScore += 15;
+      }
+    });
+    record.symptoms.hi.forEach((s) => {
+      if (cleanQuery.split(' ').some((word) => word.length > 2 && s.includes(word))) {
+        contentScore += 15;
+      }
+    });
+
+    // Only apply active crop & state context boosts if the query actually matched agricultural text/symptoms
+    if (contentScore === 0) {
+      return { record, score: 0 };
+    }
+
+    let score = contentScore;
 
     // Direct crop match
     if (context?.crop && record.crop.toLowerCase().includes(context.crop.toLowerCase())) {
       score += 50;
     }
-
-    // Check keywords
-    record.keywords.forEach((kw) => {
-      if (cleanQuery.includes(kw.toLowerCase())) {
-        score += 20;
-      }
-    });
-
-    // Check problem names in all languages
-    if (record.problemName.en.toLowerCase().includes(cleanQuery)) score += 30;
-    if (record.problemName.te.includes(cleanQuery)) score += 35;
-    if (record.problemName.hi.includes(cleanQuery)) score += 35;
-
-    // Check symptoms
-    record.symptoms.en.forEach((s) => {
-      if (cleanQuery.split(' ').some((word) => word.length > 3 && s.toLowerCase().includes(word))) {
-        score += 10;
-      }
-    });
-    record.symptoms.te.forEach((s) => {
-      if (cleanQuery.split(' ').some((word) => word.length > 2 && s.includes(word))) {
-        score += 15;
-      }
-    });
-    record.symptoms.hi.forEach((s) => {
-      if (cleanQuery.split(' ').some((word) => word.length > 2 && s.includes(word))) {
-        score += 15;
-      }
-    });
 
     // Regional match boost
     if (context?.state && record.state.toLowerCase().includes(context.state.toLowerCase())) {

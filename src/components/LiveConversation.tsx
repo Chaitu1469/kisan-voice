@@ -438,6 +438,7 @@ export const LiveConversation: React.FC<LiveConversationProps> = ({
                 isSpeaking={audioState.isSpeaking}
                 speechDetected={audioState.speechDetected}
                 isMuted={audioState.isMuted}
+                voiceInputAvailable={audioState.voiceInputAvailable}
               />
 
               {/* Voice Controls */}
