@@ -6,6 +6,7 @@ const MODEL_CACHE_NAME = 'kisan-voice-asr-models-v1';
 const APP_SHELL_ASSETS = [
   '/manifest.json',
   '/favicon.svg',
+  '/images/hero-farm.webp',
   '/ort/ort-wasm-simd-threaded.asyncify.mjs',
   '/ort/ort-wasm-simd-threaded.asyncify.wasm',
   '/ort/ort-wasm-simd-threaded.jsep.mjs',
@@ -106,7 +107,7 @@ self.addEventListener('fetch', (event) => {
       return fetch(event.request).then((response) => {
         if (response && response.status === 200 && response.type === 'basic') {
           const ct = response.headers.get('content-type') || '';
-          const isScriptOrWasm = /\.(js|mjs|wasm|css)$/i.test(url.pathname);
+          const isScriptOrWasm = /\.(js|mjs|wasm|css|webp|png|jpg|svg)$/i.test(url.pathname);
           if (!isScriptOrWasm || !ct.includes('text/html')) {
             const clone = response.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));

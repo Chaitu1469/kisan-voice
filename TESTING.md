@@ -15,7 +15,7 @@
 |---|---|---|
 | ORT WASM Sync | `node scripts/copy-ort-wasm.mjs` | **PASS** (Synced 8 ONNX Runtime WASM files to `public/ort/`) |
 | TypeScript Check | `node ./node_modules/typescript/bin/tsc --noEmit` | **PASS** (0 errors) |
-| Production Bundle | `node ./node_modules/vite/bin/vite.js build` | **PASS** (`15.97s` — `dist/index.html` 1.31 kB, `dist/assets/index-Cha73_qO.js` 796.69 kB, `dist/assets/index-ZBWbGUU8.css` 33.48 kB, `dist/assets/whisperWorker-BVdY3gJU.js` 565.60 kB) |
+| Production Bundle | `node ./node_modules/vite/bin/vite.js build` | **PASS** (`17.97s` — `dist/index.html` 1.31 kB, `dist/assets/index-Csoob9-o.js` 812.06 kB, `dist/assets/index-DsxDEOO6.css` 42.74 kB, `dist/assets/whisperWorker-BVdY3gJU.js` 565.60 kB, plus 6 optimized local WebP assets in `dist/images/`) |
 
 ---
 
@@ -30,9 +30,9 @@
 | `test/halfDuplexTurn.test.js` | 12 | 0 | Half-duplex turn-taking, echo suppression, speaking cooldown |
 | `test/kisanVoice.test.js` | 48 | 0 | Cotton yellowing multi-turn clarifications (`lower_leaves`, `veins_green`) |
 | `test/voiceStateAndOfflineSync.test.js` | 57 | 0 | 17-state machine transitions, confirmation gating, offline sync queue |
-| `test/hackathonAuditSuite.test.js` | 41 | 0 | Hackathon audit scenarios, `MicLockManager` cross-tab coordination, `FarmerSessionService` `X-Farmer-Id` validation, Farmer Identity extraction/correction/rejection (`Ramesh` -> `Ravi` -> `Suresh`), 45-day cotton yellowing (`"About five days ago."` & upper-leaf distinction) & paddy topic continuity |
+| `test/hackathonAuditSuite.test.js` | 48 | 0 | Hackathon audit scenarios, `MicLockManager` cross-tab coordination, `FarmerSessionService` `X-Farmer-Id` validation, Farmer Identity extraction/correction/rejection (`Ramesh` -> `Ravi` -> `Suresh`), 45-day cotton yellowing (`"About five days ago."`, `"It started five days ago."` & upper-leaf distinction), paddy topic switch retaining identity, purchase clarification gating (`"I purchased 20 kg of urea."`) & honest unknown fallback (`unclear`) |
 | `test/realVoiceEngineAndCache.test.js` | 34 | 0 | Speech engine selector + runtime failure fallback, 48kHz->16kHz PCM resampling, opt-in model state, storage quota guard, Android `isFinal` dedup, queued `onend` resume, TTS speed clamping/watchdog, SW `kisan-voice-v5` vs `kisan-voice-asr-models-v1`, `vercel.json` `/ort/` exclusion, `ConnectivityService` cold-start 503 retry & backend-outage independence |
-| **Total Automated Unit Assertions** | **374** | **0** | **All 9 suites passed on final codebase** |
+| **Total Automated Unit Assertions** | **381** | **0** | **All 9 suites passed on final codebase** |
 
 ---
 
@@ -59,11 +59,11 @@ Measured inside `test/offlineWhisperAirplaneE2E.mjs` using `Xenova/whisper-tiny`
 | Metric | Observed Measurement |
 |---|---|
 | Cached Model Size (`Xenova/whisper-tiny` q8) | `43,622,127` bytes (~41.6 MiB across 7 model files) |
-| Cold Worker Pipeline Load (Airplane Mode) | `3,802 ms` |
-| Live Fake-Mic UI Turn (`test/fixtures/en_cotton.wav`, 3.58s VAD capture + worker init/inference) | `12,370 ms` end-to-end -> *"I am growing cotton leaves or turning yellow."* (`7,374 ms` worker round-trip, main-thread heap `8 MB`) |
-| Warm Full-Clip English (`en_cotton.wav`, 5.13s) | `4,961 ms` (**RTF = `0.97`**, **WER = `0.13`** -> *"I am growing cotton leaves our turning yellow."*) |
-| Warm Hindi Clip (pre-offline `/api/tts` MP3: *"मेरा नाम रवि है"*) | `4,855 ms` (*"mirror nam Ravi"*, phonetic decoding with `whisper-tiny` q8) |
-| Warm Telugu Clip (pre-offline `/api/tts` MP3: *"నా పేరు రవి"*) | `5,001 ms` (*"Now Peru Ravi"*, phonetic decoding of *"నా పేరు రవి"* with `whisper-tiny` q8) |
+| Cold Worker Pipeline Load (Airplane Mode) | `4,411 ms` |
+| Live Fake-Mic UI Turn (`test/fixtures/en_cotton.wav`, 3.59s VAD capture + worker init/inference) | `14,349 ms` end-to-end -> *"I am growing cotton leaves or turning yellow."* (`8,636 ms` worker round-trip, main-thread heap `18 MB`) |
+| Warm Full-Clip English (`en_cotton.wav`, 5.13s) | `5,515 ms` (**RTF = `1.07`**, **WER = `0.13`** -> *"I am growing cotton leaves our turning yellow."*) |
+| Warm Hindi Clip (pre-offline `/api/tts` MP3: *"मेरा नाम रवि है"*) | `4,430 ms` (*"Mira Nam Ravi"*, phonetic decoding with `whisper-tiny` q8) |
+| Warm Telugu Clip (pre-offline `/api/tts` MP3: *"నా పేరు రవి"*) | `5,032 ms` (*"now pairu Ravi"*, phonetic decoding of *"నా పేరు రవి"* with `whisper-tiny` q8) |
 | Post-Benchmark Main-Thread JS Heap | `6 MB` (ONNX WASM weights isolated inside Web Worker) |
 
 ---

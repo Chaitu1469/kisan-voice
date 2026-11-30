@@ -8,15 +8,16 @@ export default {
     extend: {
       colors: {
         kv: {
-          forest: '#123C2D',
+          forest: '#102F24',
+          deep: '#143F30',
           primary: '#176B45',
-          leaf: '#38A169',
-          sage: '#E8F1E8',
-          ivory: '#FAF9F4',
-          charcoal: '#25332D',
-          muted: '#6B776F',
-          gold: '#E6B85C',
-          error: '#C74747'
+          leaf: '#53A66B',
+          sage: '#E5EFE5',
+          ivory: '#F8F6EF',
+          charcoal: '#202D27',
+          muted: '#718078',
+          gold: '#D9AD55',
+          error: '#C64C4C'
         },
         agri: {
           50: '#f0fdf4',
@@ -46,7 +47,7 @@ export default {
         }
       },
       fontFamily: {
-        sans: ['system-ui', '-apple-system', 'Segoe UI', 'Roboto', 'Noto Sans', 'sans-serif'],
+        sans: ['Inter', 'Noto Sans', 'Noto Sans Telugu', 'Noto Sans Devanagari', 'system-ui', '-apple-system', 'Segoe UI', 'Roboto', 'sans-serif'],
       },
       animation: {
         'pulse-subtle': 'pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite',

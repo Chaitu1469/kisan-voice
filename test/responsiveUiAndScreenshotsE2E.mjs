@@ -132,14 +132,22 @@ async function main() {
     await client.send('Page.enable');
     await new Promise((r) => setTimeout(r, 1200));
 
-    // 1. Accessibility & Branding Audit
-    const a11y = await client.evalAsync(`(() => {
+    // 1. Accessibility & Branding Audit (including scrolling so lazy-loaded WebP images decode)
+    const a11y = await client.evalAsync(`(async () => {
       const h1 = document.querySelector('h1');
       const header = document.querySelector('header');
       const main = document.querySelector('main');
       const navs = document.querySelectorAll('nav');
       const brandSvg = document.querySelector('header svg');
       const txt = document.body.textContent || '';
+      const imgs = Array.from(document.querySelectorAll('img'));
+      for (const img of imgs) {
+        img.scrollIntoView();
+        await new Promise((r) => setTimeout(r, 80));
+      }
+      window.scrollTo(0, 0);
+      await new Promise((r) => setTimeout(r, 250));
+      const allImgsOk = imgs.length > 0 && imgs.every((img) => img.complete && img.naturalWidth > 0);
       return {
         hasH1: Boolean(h1 && h1.textContent.includes('Namaste')),
         hasHeader: Boolean(header),
@@ -147,13 +155,16 @@ async function main() {
         navCount: navs.length,
         hasBrandSvg: Boolean(brandSvg),
         noEmojiLogo: !(header?.textContent || '').includes('🌾'),
-        hasStartVoice: txt.includes('Start Voice')
+        hasStartVoice: txt.includes('Start Voice'),
+        imgCount: imgs.length,
+        allImgsOk
       };
     })()`);
     assert.equal(a11y.hasH1, true, 'Accessible <h1> welcome headline present');
     assert.equal(a11y.hasHeader && a11y.hasMain && a11y.navCount >= 1, true, 'Semantic landmarks (<header>, <main>, <nav>) present');
     assert.equal(a11y.hasBrandSvg && a11y.noEmojiLogo, true, 'Custom vector SVG BrandLogo rendered without emoji main logo');
-    console.log('  ✓ PASS: Semantic HTML landmarks, <BrandLogo> SVG & accessible structure verified');
+    assert.equal(a11y.allImgsOk, true, `All ${a11y.imgCount} local agricultural WebP images loaded cleanly (naturalWidth > 0)`);
+    console.log(`  ✓ PASS: Semantic HTML landmarks, <BrandLogo> SVG & ${a11y.imgCount} agri WebP images verified`);
 
     // 2. Test all 10 viewports for horizontal overflow & clipped controls
     for (const vp of VIEWPORTS) {

@@ -29,59 +29,55 @@ export const LiveVisualizer: React.FC<LiveVisualizerProps> = ({
   permissionError,
   onToggleMic
 }) => {
-  // 24 vertical bars driven strictly by real Web Audio API frequency bins or measured RMS (zero fake idle bounce)
+  // 24 vertical bars driven strictly by real Web Audio API frequency bins or measured RMS
   const bars = Array.from({ length: 24 }).map((_, index) => {
-    if (isMuted || !voiceInputAvailable || masterState === 'OFFLINE' || masterState === 'ERROR') {
-      return 10;
+    if (isMuted || !voiceInputAvailable || masterState === 'ERROR') {
+      return 12;
     }
     if (isListening && audioBands && audioBands.length === 24 && audioLevel > 0) {
-      return Math.min(100, Math.max(12, audioBands[index]));
+      return Math.min(100, Math.max(14, audioBands[index]));
     }
     const distFromCenter = Math.abs(index - 11.5) / 11.5;
     const factor = Math.cos(distFromCenter * (Math.PI / 2.3));
     if (isSpeaking) {
-      return Math.round(28 * factor) + 18;
+      return Math.round(32 * factor) + 20;
     }
     if (isListening && audioLevel > 0) {
-      return Math.min(100, Math.max(12, Math.round(audioLevel * 1.15 * factor)));
+      return Math.min(100, Math.max(14, Math.round(audioLevel * 1.15 * factor)));
     }
-    return 10;
+    return 14;
   });
 
   const getVisualStatusText = () => {
     if (permissionError && /permission|denied|notallowed/i.test(permissionError)) {
-      return 'Microphone permission required';
+      return 'Something went wrong. Let\'s try again.';
     }
-    if (isMuted) return 'Ready to talk (Muted)';
-    if (masterState === 'INITIALIZING_AUDIO' || masterState === 'AUDIO_INITIALIZATION') {
-      return 'Microphone permission required — Checking mic';
+    if (masterState === 'ERROR' || (!voiceInputAvailable && activeSpeechEngine !== 'offline_whisper')) {
+      return 'Something went wrong. Let\'s try again.';
     }
     if (masterState === 'OFFLINE') {
-      return activeSpeechEngine === 'offline_whisper' ? 'Offline listening' : 'Connection unavailable';
+      return activeSpeechEngine === 'offline_whisper'
+        ? 'Offline voice assistant is active.'
+        : 'Something went wrong. Let\'s try again.';
     }
-    if (masterState === 'ERROR' || !voiceInputAvailable) {
-      return 'Connection unavailable';
+    if (masterState === 'FINALIZING_TRANSCRIPT' || speechDetected) {
+      return 'Understanding your words...';
     }
-    if (masterState === 'FINALIZING_TRANSCRIPT') {
-      return activeSpeechEngine === 'offline_whisper' ? 'Offline processing' : 'Transcribing';
+    if (masterState === 'PROCESSING' || masterState === 'UNDERSTANDING' || masterState === 'EXECUTING') {
+      return 'Finding the right farming guidance...';
     }
-    if (masterState === 'PROCESSING' || masterState === 'UNDERSTANDING') {
-      return 'Understanding your question';
+    if (isSpeaking) {
+      return 'Kisan Voice is speaking...';
     }
-    if (masterState === 'EXECUTING') {
-      return 'Preparing answer';
+    if (isMuted) {
+      return 'Tap to talk to your farming assistant.';
     }
-    if (masterState === 'AUDIO_SETTLING' || masterState === 'INTERRUPTED') {
-      return 'Preparing microphone';
+    if (isListening || masterState === 'INITIALIZING_AUDIO' || masterState === 'AUDIO_INITIALIZATION') {
+      return activeSpeechEngine === 'offline_whisper'
+        ? 'Offline voice assistant is active.'
+        : 'I\'m listening...';
     }
-    if (isSpeaking) return 'Speaking';
-    if (speechDetected) {
-      return activeSpeechEngine === 'offline_whisper' ? 'Offline processing' : 'Transcribing';
-    }
-    if (isListening) {
-      return activeSpeechEngine === 'offline_whisper' ? 'Offline listening' : 'Listening';
-    }
-    return 'Ready to talk';
+    return 'Tap to talk to your farming assistant.';
   };
 
   const engineBadgeLabel =
@@ -94,46 +90,69 @@ export const LiveVisualizer: React.FC<LiveVisualizerProps> = ({
       : 'Online Browser Speech';
 
   const statusText = getVisualStatusText();
-  const isErrorState = masterState === 'ERROR' || !voiceInputAvailable;
+  const isErrorState =
+    masterState === 'ERROR' ||
+    Boolean(permissionError && /permission|denied|notallowed/i.test(permissionError)) ||
+    (!voiceInputAvailable && activeSpeechEngine !== 'offline_whisper');
+
+  const showActiveRing = !isMuted && !isErrorState && (speechDetected || isListening || isSpeaking);
 
   return (
-    <div className="flex flex-col items-center justify-center w-full gap-3 py-1">
-      {/* Real-time Audio Waveform + Central Microphone Button Row */}
+    <div className="flex flex-col items-center justify-center w-full gap-2.5">
+      {/* Immersive Central Microphone Orb + Waveform Row */}
       <div className="w-full flex flex-col sm:flex-row items-center justify-center gap-3.5">
-        {/* Central Tactile Microphone Button (>=56px target) */}
-        <button
-          type="button"
-          onClick={onToggleMic}
-          disabled={!onToggleMic}
-          aria-label={isMuted ? 'Resume listening' : 'Stop listening'}
-          className={`relative h-14 w-14 sm:h-16 sm:w-16 rounded-full flex items-center justify-center transition shadow-md shrink-0 border-2 ${
-            isMuted
-              ? 'bg-[#E8F1E8] text-[#123C2D] border-[#176B45]/30 hover:bg-[#dbe8db]'
-              : isErrorState
-              ? 'bg-red-50 text-[#C74747] border-[#C74747]/40'
-              : isSpeaking
-              ? 'bg-[#E6B85C] text-[#123C2D] border-[#123C2D]/20'
-              : speechDetected
-              ? 'bg-[#38A169] text-white border-[#123C2D]/20 ring-4 ring-[#38A169]/25'
-              : isListening
-              ? 'bg-[#176B45] text-white border-[#E6B85C]/70'
-              : 'bg-[#123C2D] text-[#E6B85C] border-[#E6B85C]/50 hover:bg-[#176B45]'
-          }`}
-        >
-          {isErrorState ? (
-            <AlertCircle className="w-6 h-6" aria-hidden="true" />
-          ) : isSpeaking ? (
-            <Volume2 className="w-6 h-6" aria-hidden="true" />
-          ) : isMuted ? (
-            <MicOff className="w-6 h-6" aria-hidden="true" />
-          ) : (
-            <Mic className="w-6 h-6" aria-hidden="true" />
+        <div className="relative flex items-center justify-center shrink-0">
+          {showActiveRing && (
+            <span
+              className={`absolute -inset-2 rounded-full border-2 ${
+                isSpeaking
+                  ? 'border-[#D9AD55]/50'
+                  : speechDetected
+                  ? 'border-[#53A66B]/60'
+                  : 'border-[#176B45]/30'
+              } pointer-events-none`}
+              style={{
+                transform: `scale(${1 + Math.min(0.18, audioLevel / 450)})`,
+                transition: 'transform 0.12s ease-out'
+              }}
+              aria-hidden="true"
+            />
           )}
-        </button>
 
-        {/* Live Web Audio Spectrum Waveform */}
+          <button
+            type="button"
+            onClick={onToggleMic}
+            disabled={!onToggleMic}
+            aria-label={isMuted ? 'Resume listening' : isListening ? 'Stop listening' : 'Start listening'}
+            className={`relative h-16 w-16 sm:h-[68px] sm:w-[68px] rounded-full flex items-center justify-center transition shadow-md border-2 ${
+              isMuted
+                ? 'bg-[#E5EFE5] text-[#102F24] border-[#176B45]/35 hover:bg-[#d7e7d7]'
+                : isErrorState
+                ? 'bg-red-50 text-[#C64C4C] border-[#C64C4C]/45'
+                : isSpeaking
+                ? 'bg-gradient-to-br from-[#D9AD55] to-[#c4963c] text-[#102F24] border-[#102F24]/20 shadow-[#D9AD55]/25'
+                : speechDetected
+                ? 'bg-gradient-to-br from-[#53A66B] to-[#176B45] text-white border-[#D9AD55]/60 shadow-[#53A66B]/30'
+                : isListening
+                ? 'bg-gradient-to-br from-[#176B45] to-[#102F24] text-white border-[#D9AD55]/75'
+                : 'bg-gradient-to-br from-[#143F30] to-[#102F24] text-[#D9AD55] border-[#D9AD55]/55 hover:brightness-110'
+            }`}
+          >
+            {isErrorState ? (
+              <AlertCircle className="w-7 h-7" aria-hidden="true" />
+            ) : isSpeaking ? (
+              <Volume2 className="w-7 h-7" aria-hidden="true" />
+            ) : isMuted ? (
+              <MicOff className="w-7 h-7" aria-hidden="true" />
+            ) : (
+              <Mic className="w-7 h-7" aria-hidden="true" />
+            )}
+          </button>
+        </div>
+
+        {/* Live Web Audio Spectrum Strip */}
         <div
-          className="flex items-center justify-center gap-1 h-12 flex-1 max-w-xs w-full px-3 rounded-2xl bg-[#FAF9F4] border border-[#123C2D]/10"
+          className="flex items-center justify-center gap-1 h-11 sm:h-12 w-full sm:w-auto sm:flex-1 shrink-0 max-w-xs px-3 rounded-2xl bg-[#102F24] border border-[#D9AD55]/25 shadow-inner"
           role="img"
           aria-label={`Audio visualizer: ${statusText}`}
         >
@@ -146,50 +165,50 @@ export const LiveVisualizer: React.FC<LiveVisualizerProps> = ({
               }}
               className={`w-1.5 rounded-full ${
                 isMuted || isErrorState
-                  ? 'bg-[#6B776F]/30'
+                  ? 'bg-[#718078]/35'
                   : isSpeaking
-                  ? 'bg-[#E6B85C]'
+                  ? 'bg-[#D9AD55]'
                   : speechDetected
-                  ? 'bg-[#38A169]'
+                  ? 'bg-[#53A66B]'
                   : isListening
-                  ? 'bg-[#176B45]/55'
-                  : 'bg-[#123C2D]/20'
+                  ? 'bg-[#53A66B]/75'
+                  : 'bg-[#E5EFE5]/25'
               }`}
             />
           ))}
         </div>
       </div>
 
-      {/* Honest Engine & State Status Pills */}
-      <div className="flex flex-wrap items-center justify-center gap-2">
+      {/* Clear Farmer-Friendly Status Line + Honest Speech Engine Pill */}
+      <div className="flex flex-wrap items-center justify-center gap-2 text-center">
         <span
-          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+          className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${
             isErrorState
-              ? 'bg-red-50 text-[#C74747] border-[#C74747]/30'
+              ? 'bg-red-50 text-[#C64C4C] border-[#C64C4C]/35'
               : isSpeaking
-              ? 'bg-amber-50 text-[#123C2D] border-[#E6B85C]'
+              ? 'bg-[#D9AD55]/20 text-[#102F24] border-[#D9AD55]/70'
               : speechDetected || isListening
-              ? 'bg-[#E8F1E8] text-[#123C2D] border-[#176B45]/25'
-              : 'bg-white text-[#25332D] border-[#123C2D]/15'
+              ? 'bg-[#E5EFE5] text-[#102F24] border-[#176B45]/25'
+              : 'bg-white text-[#202D27] border-[#102F24]/15'
           }`}
         >
           <span
-            className={`h-2 w-2 rounded-full ${
+            className={`h-2 w-2 rounded-full shrink-0 ${
               isErrorState
-                ? 'bg-[#C74747]'
+                ? 'bg-[#C64C4C]'
                 : isSpeaking
-                ? 'bg-[#E6B85C]'
+                ? 'bg-[#D9AD55]'
                 : speechDetected
-                ? 'bg-[#38A169]'
+                ? 'bg-[#53A66B]'
                 : isListening
                 ? 'bg-[#176B45]'
-                : 'bg-[#6B776F]'
+                : 'bg-[#718078]'
             }`}
           />
           <span>{statusText}</span>
         </span>
 
-        <span className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-[#E8F1E8] text-[#123C2D] border border-[#176B45]/20">
+        <span className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-[#102F24]/8 text-[#102F24] border border-[#102F24]/12">
           {engineBadgeLabel}
         </span>
       </div>

@@ -221,16 +221,23 @@ async function runBrowserCheck(browserInfo, baseUrl) {
     await client2.send('Runtime.enable');
     await new Promise((r) => setTimeout(r, 800));
     const tab2Conflict = await client2.evalAsync(`(async () => {
+      for (let w = 0; w < 20; w++) {
+        const b = Array.from(document.querySelectorAll('button')).find(btn => (btn.textContent || '').toLowerCase().includes('start voice'));
+        if (b) break;
+        await new Promise(r => setTimeout(r, 150));
+      }
       const startBtn = Array.from(document.querySelectorAll('button')).find(b => (b.textContent || '').toLowerCase().includes('start voice'));
       startBtn?.click();
-      await new Promise(r => setTimeout(r, 900));
+      await new Promise(r => setTimeout(r, 1200));
       return {
+        startFound: Boolean(startBtn),
         hasLockBanner: (document.body.textContent || '').includes('another Kisan Voice browser tab'),
-        lockRaw: localStorage.getItem('kisan_voice_mic_lock')
+        lockRaw: localStorage.getItem('kisan_voice_mic_lock'),
+        snippet: (document.body.textContent || '').slice(0, 260)
       };
     })()`);
 
-    assert.equal(tab2Conflict.hasLockBanner, true, `${browserInfo.name}: Tab 2 blocked from simultaneous mic capture`);
+    assert.equal(tab2Conflict.hasLockBanner, true, `${browserInfo.name}: Tab 2 blocked from simultaneous mic capture (${JSON.stringify(tab2Conflict)})`);
     console.log(`  ✓ PASS: ${browserInfo.name} Two-Tab Mic Lock Conflict & Live Multi-Turn UI verified`);
   } finally {
     client2?.close();

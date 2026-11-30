@@ -69,10 +69,10 @@ export const FarmDashboardModal: React.FC<FarmDashboardModalProps> = ({
       aria-modal="true"
       aria-label="Personal Farm Intelligence Ledger"
     >
-      <div className="bg-white rounded-2xl shadow-xl max-w-4xl w-full max-h-[90vh] flex flex-col border border-[#123C2D]/15 overflow-hidden">
-        <div className="bg-[#123C2D] text-white p-4 sm:p-5 px-5 sm:px-6 flex items-center justify-between">
+      <div className="bg-white rounded-3xl shadow-2xl max-w-4xl w-full max-h-[90vh] flex flex-col border border-[#102F24]/15 overflow-hidden">
+        <div className="bg-[#102F24] text-white p-4 sm:p-5 px-5 sm:px-6 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <span className="p-2.5 rounded-xl bg-white/10 text-[#E6B85C] border border-white/15">
+            <span className="p-2.5 rounded-xl bg-white/10 text-[#D9AD55] border border-white/15">
               <Tractor className="w-6 h-6" aria-hidden="true" />
             </span>
             <div>
@@ -84,11 +84,11 @@ export const FarmDashboardModal: React.FC<FarmDashboardModalProps> = ({
                     ? 'व्यक्तिगत फार्म मैनेजर डैशबोर्ड'
                     : 'Personal Farm Intelligence Ledger'}
                 </h2>
-                <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-[#E6B85C] text-[#123C2D] uppercase tracking-wider">
+                <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-[#D9AD55] text-[#102F24] uppercase tracking-wider">
                   Local + Synced DB
                 </span>
               </div>
-              <p className="text-xs text-[#E8F1E8]/85">
+              <p className="text-xs text-[#E5EFE5]/85">
                 {language === 'te'
                   ? 'మీ వాస్తవ భూమి, సాగు ప్రణాళిక, ఇన్వెంటరీ, ఖర్చులు మరియు లాభనష్టాలు'
                   : language === 'hi'
@@ -101,14 +101,14 @@ export const FarmDashboardModal: React.FC<FarmDashboardModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-[#E8F1E8] hover:text-white hover:bg-white/10 transition"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-[#E5EFE5] hover:text-white hover:bg-white/10 transition"
             aria-label="Close Farm Ledger"
           >
             <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
 
-        <div className="bg-[#FAF9F4] border-b border-[#123C2D]/10 px-4 sm:px-6 py-2 flex items-center gap-1.5 overflow-x-auto text-xs">
+        <div className="bg-[#F8F6EF] border-b border-[#102F24]/10 px-4 sm:px-6 py-2 flex items-center gap-1.5 overflow-x-auto text-xs">
           {[
             { id: 'overview', label: 'My Farm' },
             { id: 'crops', label: 'Crop Info' },
@@ -122,8 +122,8 @@ export const FarmDashboardModal: React.FC<FarmDashboardModalProps> = ({
               onClick={() => setActiveTab(tab.id as any)}
               className={`min-h-[38px] px-3 py-1.5 rounded-xl font-bold transition whitespace-nowrap ${
                 activeTab === tab.id
-                  ? 'bg-[#123C2D] text-white'
-                  : 'text-[#25332D] hover:bg-[#E8F1E8]'
+                  ? 'bg-[#102F24] text-white'
+                  : 'text-[#202D27] hover:bg-[#E5EFE5]'
               }`}
             >
               {tab.label}
@@ -134,9 +134,9 @@ export const FarmDashboardModal: React.FC<FarmDashboardModalProps> = ({
         {/* Content Body */}
         <div className="p-4 sm:p-6 overflow-y-auto space-y-6">
           {loading || !summary ? (
-            <div className="p-12 text-center text-stone-500 text-sm">
-              <span className="inline-block animate-spin mr-2">🌾</span>
-              Loading real farm ledger from IndexedDB...
+            <div className="p-12 text-center text-[#718078] text-sm flex items-center justify-center gap-2">
+              <RefreshCw className="w-4 h-4 animate-spin text-[#176B45]" aria-hidden="true" />
+              <span>Loading real farm ledger from IndexedDB...</span>
             </div>
           ) : activeTab === 'crops' ? (
             <div className="space-y-4">

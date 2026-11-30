@@ -36,17 +36,17 @@ export const StateDistrictSelector: React.FC<StateDistrictSelectorProps> = ({
       aria-modal="true"
       aria-label="Select Farming Region"
     >
-      <div className="bg-white rounded-2xl shadow-xl max-w-xl w-full max-h-[88vh] flex flex-col border border-[#123C2D]/15 overflow-hidden">
-        <div className="bg-[#FAF9F4] border-b border-[#123C2D]/10 p-4 px-5 sm:px-6 flex items-center justify-between">
+      <div className="bg-white rounded-3xl shadow-2xl max-w-xl w-full max-h-[88vh] flex flex-col border border-[#102F24]/15 overflow-hidden">
+        <div className="bg-[#102F24] text-white p-4 px-5 sm:px-6 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <span className="p-2 rounded-xl bg-[#E8F1E8] text-[#176B45]">
+            <span className="p-2 rounded-xl bg-white/10 text-[#D9AD55] border border-white/15">
               <MapPin className="w-5 h-5" aria-hidden="true" />
             </span>
             <div>
-              <h2 className="text-base sm:text-lg font-extrabold text-[#123C2D]">
+              <h2 className="text-base sm:text-lg font-extrabold text-white">
                 Select Farming Region
               </h2>
-              <p className="text-xs text-[#6B776F]">
+              <p className="text-xs text-[#E5EFE5]/80">
                 Tailors agricultural advisories, pest warnings &amp; local weather
               </p>
             </div>
@@ -54,14 +54,14 @@ export const StateDistrictSelector: React.FC<StateDistrictSelectorProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-[#6B776F] hover:bg-[#E8F1E8] transition"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-[#E5EFE5] hover:bg-white/10 transition"
             aria-label="Close Region Selector"
           >
             <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
 
-        <div className="bg-[#E8F1E8]/60 p-3 px-5 sm:px-6 border-b border-[#123C2D]/10 overflow-x-auto flex gap-2 no-scrollbar">
+        <div className="bg-[#E5EFE5]/60 p-3 px-5 sm:px-6 border-b border-[#102F24]/10 overflow-x-auto flex gap-2 no-scrollbar">
           {INDIAN_STATES.map((state) => {
             const isSelected = state.name === activeState.name;
             const stateLabel =
@@ -81,8 +81,8 @@ export const StateDistrictSelector: React.FC<StateDistrictSelectorProps> = ({
                 }}
                 className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition ${
                   isSelected
-                    ? 'bg-[#123C2D] text-white'
-                    : 'bg-white text-[#123C2D] border border-[#123C2D]/15 hover:bg-[#E8F1E8]'
+                    ? 'bg-[#102F24] text-white'
+                    : 'bg-white text-[#102F24] border border-[#102F24]/15 hover:bg-[#E5EFE5]'
                 }`}
               >
                 {stateLabel}
@@ -91,15 +91,15 @@ export const StateDistrictSelector: React.FC<StateDistrictSelectorProps> = ({
           })}
         </div>
 
-        <div className="p-4 px-5 sm:px-6 border-b border-[#123C2D]/10">
+        <div className="p-4 px-5 sm:px-6 border-b border-[#102F24]/10">
           <div className="relative">
-            <Search className="w-4 h-4 absolute left-3 top-3 text-[#6B776F]" aria-hidden="true" />
+            <Search className="w-4 h-4 absolute left-3 top-3 text-[#718078]" aria-hidden="true" />
             <input
               type="text"
               placeholder="Search district..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full min-h-[42px] pl-9 pr-4 py-2 text-xs sm:text-sm rounded-xl bg-[#FAF9F4] border border-[#123C2D]/15 focus:bg-white focus:border-[#176B45] outline-none transition"
+              className="w-full min-h-[42px] pl-9 pr-4 py-2 text-xs sm:text-sm rounded-xl bg-[#F8F6EF] border border-[#102F24]/15 focus:bg-white focus:border-[#176B45] outline-none transition"
             />
           </div>
         </div>
@@ -126,13 +126,13 @@ export const StateDistrictSelector: React.FC<StateDistrictSelectorProps> = ({
                 }}
                 className={`min-h-[56px] p-3 rounded-xl border text-left transition flex items-center justify-between ${
                   isChosen
-                    ? 'border-[#176B45] bg-[#E8F1E8]/80 text-[#123C2D] font-bold'
-                    : 'border-[#123C2D]/12 hover:border-[#176B45]/40 hover:bg-[#FAF9F4] text-[#25332D]'
+                    ? 'border-[#176B45] bg-[#E5EFE5]/80 text-[#102F24] font-bold'
+                    : 'border-[#102F24]/12 hover:border-[#176B45]/40 hover:bg-[#F8F6EF] text-[#202D27]'
                 }`}
               >
                 <div className="min-w-0">
                   <div className="text-sm font-semibold">{districtLabel}</div>
-                  <div className="text-[11px] text-[#6B776F] truncate max-w-[180px]">
+                  <div className="text-[11px] text-[#718078] truncate max-w-[180px]">
                     Crops: {district.majorCrops.join(', ')}
                   </div>
                 </div>

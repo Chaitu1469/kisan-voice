@@ -67,17 +67,17 @@ export const EvidenceModal: React.FC<EvidenceModalProps> = ({
       aria-modal="true"
       aria-label="Verified Agricultural Advisory"
     >
-      <div className="bg-white rounded-2xl shadow-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto border border-[#123C2D]/15">
-        <div className="sticky top-0 bg-[#FAF9F4] border-b border-[#123C2D]/10 p-4 px-5 sm:px-6 flex items-center justify-between">
+      <div className="bg-white rounded-3xl shadow-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto border border-[#102F24]/15">
+        <div className="sticky top-0 bg-[#102F24] text-white p-4 px-5 sm:px-6 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <span className="p-2 rounded-xl bg-[#E8F1E8] text-[#176B45]">
+            <span className="p-2 rounded-xl bg-white/10 text-[#D9AD55] border border-white/15">
               <ShieldCheck className="w-5 h-5" aria-hidden="true" />
             </span>
             <div>
-              <span className="text-[11px] font-bold uppercase tracking-wider text-[#176B45]">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[#D9AD55]">
                 Verified Agricultural Advisory
               </span>
-              <h2 className="text-base sm:text-lg font-extrabold text-[#123C2D] leading-tight">
+              <h2 className="text-base sm:text-lg font-extrabold text-white leading-tight">
                 {problemTitle}
               </h2>
             </div>
@@ -85,7 +85,7 @@ export const EvidenceModal: React.FC<EvidenceModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-[#6B776F] hover:bg-[#E8F1E8] transition"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-[#E5EFE5] hover:bg-white/10 transition"
             aria-label="Close Advisory Modal"
           >
             <X className="w-5 h-5" aria-hidden="true" />
@@ -95,22 +95,22 @@ export const EvidenceModal: React.FC<EvidenceModalProps> = ({
         {/* Modal Body */}
         <div className="p-6 space-y-5 text-sm">
           {/* Crop & Region Meta Card */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 p-3 rounded-xl bg-emerald-50/70 border border-emerald-200/60 text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 p-3.5 rounded-2xl bg-[#E5EFE5]/70 border border-[#176B45]/20 text-xs">
             <div>
-              <span className="text-stone-500 block">Crop:</span>
-              <span className="font-bold text-emerald-950">{record.crop}</span>
+              <span className="text-[#718078] block">Crop:</span>
+              <span className="font-bold text-[#102F24]">{record.crop}</span>
             </div>
             <div>
-              <span className="text-stone-500 block">Category:</span>
-              <span className="font-bold capitalize text-emerald-950">{record.category}</span>
+              <span className="text-[#718078] block">Category:</span>
+              <span className="font-bold capitalize text-[#102F24]">{record.category}</span>
             </div>
             <div>
-              <span className="text-stone-500 block">Applicable States:</span>
-              <span className="font-bold text-emerald-950 truncate block">{record.state}</span>
+              <span className="text-[#718078] block">Applicable States:</span>
+              <span className="font-bold text-[#102F24] truncate block">{record.state}</span>
             </div>
             <div>
-              <span className="text-stone-500 block">Status:</span>
-              <span className="font-bold text-emerald-700 flex items-center gap-1">
+              <span className="text-[#718078] block">Status:</span>
+              <span className="font-bold text-[#176B45] flex items-center gap-1">
                 <CheckCircle2 className="w-3 h-3" /> Verified
               </span>
             </div>

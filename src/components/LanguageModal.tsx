@@ -21,17 +21,17 @@ export const LanguageModal: React.FC<LanguageModalProps> = ({
       aria-modal="true"
       aria-label="Select Language"
     >
-      <div className="bg-white rounded-2xl shadow-xl max-w-xl w-full max-h-[88vh] flex flex-col border border-[#123C2D]/15 overflow-hidden">
-        <div className="bg-[#FAF9F4] border-b border-[#123C2D]/10 p-4 px-5 sm:px-6 flex items-center justify-between">
+      <div className="bg-white rounded-3xl shadow-2xl max-w-xl w-full max-h-[88vh] flex flex-col border border-[#102F24]/15 overflow-hidden">
+        <div className="bg-[#102F24] text-white p-4 px-5 sm:px-6 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <span className="p-2 rounded-xl bg-[#E8F1E8] text-[#176B45]">
+            <span className="p-2 rounded-xl bg-white/10 text-[#D9AD55] border border-white/15">
               <Globe className="w-5 h-5" aria-hidden="true" />
             </span>
             <div>
-              <h2 className="text-base sm:text-lg font-extrabold text-[#123C2D]">
+              <h2 className="text-base sm:text-lg font-extrabold text-white">
                 Select Language
               </h2>
-              <p className="text-xs text-[#6B776F]">
+              <p className="text-xs text-[#E5EFE5]/80">
                 Verified online &amp; offline speech capability per language
               </p>
             </div>
@@ -39,7 +39,7 @@ export const LanguageModal: React.FC<LanguageModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-[#6B776F] hover:bg-[#E8F1E8] transition"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-[#E5EFE5] hover:bg-white/10 transition"
             aria-label="Close Language Modal"
           >
             <X className="w-5 h-5" aria-hidden="true" />
@@ -67,23 +67,23 @@ export const LanguageModal: React.FC<LanguageModalProps> = ({
                   onSelectLanguage(lang.code);
                   onClose();
                 }}
-                className={`w-full min-h-[68px] text-left p-3.5 rounded-xl border transition flex items-center justify-between gap-2 ${
+                className={`w-full min-h-[68px] text-left p-3.5 rounded-2xl border transition flex items-center justify-between gap-2 ${
                   isSelected
-                    ? 'border-[#176B45] bg-[#E8F1E8]/70'
-                    : 'border-[#123C2D]/12 hover:border-[#176B45]/40 hover:bg-[#FAF9F4]'
+                    ? 'border-[#176B45] bg-[#E5EFE5]/80'
+                    : 'border-[#102F24]/12 hover:border-[#176B45]/40 hover:bg-[#F8F6EF]'
                 }`}
               >
                 <div className="space-y-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-bold text-[#123C2D] text-base">
+                    <span className="font-bold text-[#102F24] text-base">
                       {lang.nativeName}
                     </span>
-                    <span className="text-xs text-[#6B776F] font-medium">
+                    <span className="text-xs text-[#718078] font-medium">
                       ({lang.name})
                     </span>
 
                     {isFullyTested ? (
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#E8F1E8] text-[#176B45] border border-[#176B45]/20 flex items-center gap-1">
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#E5EFE5] text-[#176B45] border border-[#176B45]/20 flex items-center gap-1">
                         <CheckCircle2 className="w-3 h-3" aria-hidden="true" /> Verified
                       </span>
                     ) : isBeta ? (
@@ -91,15 +91,15 @@ export const LanguageModal: React.FC<LanguageModalProps> = ({
                         Beta
                       </span>
                     ) : (
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#FAF9F4] text-[#6B776F] border border-[#123C2D]/15">
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#F8F6EF] text-[#718078] border border-[#102F24]/15">
                         Planned
                       </span>
                     )}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-x-2.5 text-[11px] text-[#6B776F]">
+                  <div className="flex flex-wrap items-center gap-x-2.5 text-[11px] text-[#718078]">
                     <span>
-                      Online ASR: <strong className={lang.onlineASR ? 'text-[#176B45]' : 'text-[#6B776F]'}>{lang.onlineASR ? 'Yes' : 'No'}</strong>
+                      Online ASR: <strong className={lang.onlineASR ? 'text-[#176B45]' : 'text-[#718078]'}>{lang.onlineASR ? 'Yes' : 'No'}</strong>
                     </span>
                     <span>•</span>
                     <span>
@@ -109,7 +109,7 @@ export const LanguageModal: React.FC<LanguageModalProps> = ({
                 </div>
 
                 {isSelected && (
-                  <div className="h-7 w-7 rounded-full bg-[#123C2D] text-[#E6B85C] flex items-center justify-center shrink-0">
+                  <div className="h-7 w-7 rounded-full bg-[#102F24] text-[#D9AD55] flex items-center justify-center shrink-0">
                     <Check className="w-4 h-4" aria-hidden="true" />
                   </div>
                 )}

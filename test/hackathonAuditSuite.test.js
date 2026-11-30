@@ -287,6 +287,57 @@ async function runTests() {
     `Upper leaves clarification avoids false Mg deficiency diagnosis ("${upperRes.responseText}")`
   );
 
+  // Phase 6 Section 13 Exact Dialogue Checks (TEST A-F)
+  console.log('\n--- Phase 6 Section 13 Exact Conversation Checks (TEST A-F) ---');
+  await indexedDbService.clearFarmData();
+  const sec13 = new ConversationEngine('en');
+  const helloRes = sec13.processFarmerTurn('Hello.');
+  assert(helloRes.intent === 'greeting' && helloRes.responseText.length > 5, `TEST A greeting: "${helloRes.responseText}"`);
+  const nameRes = sec13.processFarmerTurn('My name is Ramesh.');
+  assert(sec13.getFarmerName() === 'Ramesh' && nameRes.responseText.includes('Ramesh'), `TEST A identity: "${nameRes.responseText}"`);
+
+  const cotRes = sec13.processFarmerTurn('I planted cotton 45 days ago. The leaves are turning yellow.');
+  assert(
+    sec13.getContext().activeCrop === 'Cotton' &&
+      sec13.getContext().cropAgeDays === 45 &&
+      !cotRes.isDiagnosticComplete,
+    `TEST B crop yellowing inquiry: "${cotRes.responseText}"`
+  );
+
+  const cFollowRes = sec13.processFarmerTurn('It started five days ago.');
+  assert(
+    sec13.getContext().activeCrop === 'Cotton' &&
+      !cFollowRes.isDiagnosticComplete &&
+      (sec13.getContext().symptomDuration || '').includes('five days'),
+    `TEST C duration follow-up preserves Cotton context: "${cFollowRes.responseText}"`
+  );
+
+  const dPaddyRes = sec13.processFarmerTurn('What about paddy?');
+  assert(
+    sec13.getContext().activeCrop === 'Paddy / Rice' &&
+      sec13.getFarmerName() === 'Ramesh' &&
+      dPaddyRes.responseText.includes('Ramesh'),
+    `TEST D topic switch to Paddy retains Ramesh: "${dPaddyRes.responseText}"`
+  );
+
+  const ePurchaseRes = sec13.processFarmerTurn('I purchased 20 kg of urea.');
+  const summaryBeforeConfirm = await indexedDbService.getFarmSummary();
+  assert(
+    ePurchaseRes.intent === 'purchase_record' &&
+      !ePurchaseRes.isDiagnosticComplete &&
+      summaryBeforeConfirm.totalExpenditure === 0 &&
+      summaryBeforeConfirm.inventoryStock.length === 0,
+    `TEST E purchase clarifies missing price before permanent DB write ("${ePurchaseRes.responseText}")`
+  );
+
+  const fUnknownRes = sec13.processFarmerTurn('Why is my tractor gearbox making a grinding noise near the axle?');
+  assert(
+    fUnknownRes.intent === 'unclear' &&
+      !fUnknownRes.isDiagnosticComplete &&
+      fUnknownRes.responseText.includes('rather than guess'),
+    `TEST F unknown out-of-domain query asks clarification honestly ("${fUnknownRes.responseText}")`
+  );
+
   console.log('\n===============================================================');
   console.log(`📊 AUDIT SUITE RESULT: ${passed} passed, ${failed} failed`);
   console.log('===============================================================');

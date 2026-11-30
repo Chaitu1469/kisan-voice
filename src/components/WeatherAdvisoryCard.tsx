@@ -37,11 +37,11 @@ export const WeatherAdvisoryCard: React.FC<WeatherAdvisoryCardProps> = ({
 
   if (loading) {
     return (
-      <div className="p-4 rounded-2xl bg-white border border-[#123C2D]/10 animate-pulse flex items-center gap-3">
-        <div className="w-11 h-11 rounded-xl bg-[#E8F1E8]" />
+      <div className="p-4 rounded-2xl bg-[#F8F6EF] border border-[#102F24]/10 animate-pulse flex items-center gap-3">
+        <div className="w-11 h-11 rounded-xl bg-[#E5EFE5]" />
         <div className="space-y-2 flex-1">
-          <div className="w-28 h-3 bg-[#E8F1E8] rounded" />
-          <div className="w-48 h-2.5 bg-[#FAF9F4] rounded" />
+          <div className="w-28 h-3 bg-[#E5EFE5] rounded" />
+          <div className="w-48 h-2.5 bg-white rounded" />
         </div>
       </div>
     );
@@ -66,7 +66,7 @@ export const WeatherAdvisoryCard: React.FC<WeatherAdvisoryCardProps> = ({
               ? 'ఇంటర్నెట్ పునరుద్ధరించబడిన తర్వాత తాజా వాతావరణ సమాచారం కనిపిస్తుంది.'
               : language === 'hi'
               ? 'इंटरनेट जुड़ने पर लाइव मौसम डेटा स्वतः दिखाई देगा।'
-              : 'Weather requires connectivity. Reconnect to load verified Open-Meteo forecasts.'}
+              : 'Weather telemetry requires connectivity. Reconnect to load live forecasts.'}
           </p>
         </div>
       </div>
@@ -81,32 +81,32 @@ export const WeatherAdvisoryCard: React.FC<WeatherAdvisoryCardProps> = ({
       : weather.agriculturalAdvice.en;
 
   return (
-    <div className="p-4 sm:p-5 rounded-2xl bg-white border border-[#123C2D]/12 shadow-xs">
+    <div className="p-4 rounded-2xl bg-[#F8F6EF] border border-[#102F24]/10">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-3.5">
-          <div className="h-12 w-12 rounded-2xl bg-[#E8F1E8] border border-[#176B45]/15 flex items-center justify-center shrink-0">
+        <div className="flex items-center gap-3">
+          <div className="h-11 w-11 rounded-2xl bg-[#E5EFE5] border border-[#176B45]/20 flex items-center justify-center shrink-0">
             {weather.precipitation > 0 ? (
-              <CloudRain className="w-6 h-6 text-[#176B45]" aria-hidden="true" />
+              <CloudRain className="w-5 h-5 text-[#176B45]" aria-hidden="true" />
             ) : (
-              <Sun className="w-6 h-6 text-[#E6B85C]" aria-hidden="true" />
+              <Sun className="w-5 h-5 text-[#D9AD55]" aria-hidden="true" />
             )}
           </div>
           <div>
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-xl font-extrabold text-[#123C2D]">
+              <span className="text-xl font-extrabold text-[#102F24]">
                 {weather.temperature}°C
               </span>
-              <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-[#E8F1E8] text-[#176B45]">
+              <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-[#E5EFE5] text-[#176B45]">
                 {weather.condition}
               </span>
             </div>
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-[#6B776F] font-medium mt-0.5">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#718078] font-medium mt-0.5">
               <span className="flex items-center gap-1">
-                <Droplets className="w-3.5 h-3.5 text-[#176B45]" aria-hidden="true" /> {weather.humidity}% Humidity
+                <Droplets className="w-3.5 h-3.5 text-[#176B45]" aria-hidden="true" /> {weather.humidity}%
               </span>
               <span aria-hidden="true">•</span>
               <span className="flex items-center gap-1">
-                <Wind className="w-3.5 h-3.5 text-[#6B776F]" aria-hidden="true" /> {weather.windSpeed} km/h
+                <Wind className="w-3.5 h-3.5 text-[#718078]" aria-hidden="true" /> {weather.windSpeed} km/h
               </span>
               <span aria-hidden="true">•</span>
               <span>{district}</span>
@@ -114,20 +114,20 @@ export const WeatherAdvisoryCard: React.FC<WeatherAdvisoryCardProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 border-t sm:border-t-0 sm:border-l border-[#123C2D]/10 pt-2.5 sm:pt-0 sm:pl-4 overflow-x-auto">
+        <div className="flex items-center gap-1.5 border-t sm:border-t-0 sm:border-l border-[#102F24]/10 pt-2.5 sm:pt-0 sm:pl-3 overflow-x-auto">
           {weather.forecast.map((fc, i) => (
-            <div key={i} className="text-center px-2.5 py-1.5 rounded-xl bg-[#FAF9F4] border border-[#123C2D]/10 text-xs shrink-0">
-              <span className="text-[11px] text-[#6B776F] block">{fc.day}</span>
-              <span className="font-bold text-[#123C2D]">{fc.tempMax}°</span>
+            <div key={i} className="text-center px-2 py-1 rounded-xl bg-white border border-[#102F24]/10 text-xs shrink-0">
+              <span className="text-[10px] text-[#718078] block">{fc.day}</span>
+              <span className="font-bold text-[#102F24]">{fc.tempMax}°</span>
             </div>
           ))}
         </div>
       </div>
 
-      <div className="mt-3 pt-3 border-t border-[#123C2D]/10 flex items-start gap-2 text-xs sm:text-sm">
+      <div className="mt-3 pt-2.5 border-t border-[#102F24]/10 flex items-start gap-2 text-xs">
         <AlertCircle className="w-4 h-4 text-[#176B45] shrink-0 mt-0.5" aria-hidden="true" />
-        <p className="text-[#25332D] leading-relaxed">
-          <strong className="text-[#123C2D]">Weather Advisory:</strong> {advisory}
+        <p className="text-[#202D27] leading-relaxed">
+          <strong className="text-[#102F24]">Field Advisory:</strong> {advisory}
         </p>
       </div>
     </div>
