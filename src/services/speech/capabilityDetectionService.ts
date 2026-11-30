@@ -111,6 +111,7 @@ export class CapabilityDetectionService {
         v.lang.toLowerCase().startsWith(langInfo.code.toLowerCase()) ||
         v.name.toLowerCase().includes(langInfo.name.toLowerCase())
     );
+    const localOfflineVoices = matchingVoices.filter((v) => v.localService);
 
     let storageQuotaBytes: number | null = null;
     let storageUsageBytes: number | null = null;
@@ -164,7 +165,7 @@ export class CapabilityDetectionService {
       speechRecognitionSupported,
       localTtsVoicesCount: voices.length,
       matchingLanguageVoicesCount: matchingVoices.length,
-      offlineTtsSupportedForLanguage: matchingVoices.length > 0,
+      offlineTtsSupportedForLanguage: localOfflineVoices.length > 0,
       onlineTtsAvailable: opts.onlineTtsAvailable,
       onlineSttConfigured: opts.onlineSttConfigured,
       internetReachable: opts.internetReachable,
@@ -173,6 +174,7 @@ export class CapabilityDetectionService {
       storageUsageBytes,
       deviceMemoryGb,
       offlineModelReady,
+      offlineWorkerInitialized: offlineModelManager.isWorkerInitialized(),
       readyOfflineModelId: readyModelId,
       recommendedEngine
     };

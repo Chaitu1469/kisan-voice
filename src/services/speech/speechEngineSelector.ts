@@ -15,12 +15,17 @@ export interface EngineSelectionInputs {
   serverSttConfigured: boolean;
   mediaRecorderSupported: boolean;
   language: LanguageCode;
+  failedEngines?: Set<SpeechEngineId>;
 }
 
 export class SpeechEngineSelector {
   public selectEngine(inputs: EngineSelectionInputs): EngineSelectionDecision {
     const readyModel = offlineModelManager.isAnyModelCachedReady();
     const langUpper = inputs.language.toUpperCase();
+    const failed = inputs.failedEngines || new Set<SpeechEngineId>();
+    const webSpeechUsable = inputs.browserWebSpeechSupported && !failed.has('browser_web_speech');
+    const serverSttUsable = inputs.isOnline && inputs.serverSttConfigured && inputs.mediaRecorderSupported && !failed.has('online_server_stt');
+    const whisperUsable = Boolean(readyModel) && !failed.has('offline_whisper');
 
     if (!inputs.isSecureContext) {
       return {
@@ -32,22 +37,22 @@ export class SpeechEngineSelector {
 
     // Respect explicit user choice when that engine's prerequisites are satisfied
     if (inputs.preferredEngine === 'offline_whisper') {
-      if (readyModel) {
+      if (whisperUsable && readyModel) {
         return {
           engineId: 'offline_whisper',
-          reasonMessage: `Offline speech is ready (${readyModel}, ${langUpper} local Web Worker).`,
+          reasonMessage: `Offline speech selected (${readyModel}, ${langUpper} local Web Worker).`,
           isOfflineReady: true
         };
       }
       return {
-        engineId: inputs.isOnline && inputs.browserWebSpeechSupported ? 'browser_web_speech' : 'text_only',
-        reasonMessage: `Offline Whisper model not downloaded. Download in Voice Readiness or use text input.`,
+        engineId: inputs.isOnline && webSpeechUsable ? 'browser_web_speech' : 'text_only',
+        reasonMessage: `Offline Whisper model not downloaded or failed to initialize. Download in Voice Readiness or use text input.`,
         isOfflineReady: false
       };
     }
 
     if (inputs.preferredEngine === 'online_server_stt') {
-      if (inputs.isOnline && inputs.serverSttConfigured && inputs.mediaRecorderSupported) {
+      if (serverSttUsable) {
         return {
           engineId: 'online_server_stt',
           reasonMessage: 'Using recorded audio + server /api/transcribe provider.',
@@ -55,8 +60,23 @@ export class SpeechEngineSelector {
         };
       }
       return {
-        engineId: inputs.isOnline && inputs.browserWebSpeechSupported ? 'browser_web_speech' : readyModel ? 'offline_whisper' : 'text_only',
+        engineId: inputs.isOnline && webSpeechUsable ? 'browser_web_speech' : whisperUsable ? 'offline_whisper' : 'text_only',
         reasonMessage: 'Server STT unavailable (KEY_NOT_SET or offline). Falling back to available engine.',
+        isOfflineReady: Boolean(readyModel)
+      };
+    }
+
+    if (inputs.preferredEngine === 'browser_web_speech') {
+      if (inputs.isOnline && webSpeechUsable) {
+        return {
+          engineId: 'browser_web_speech',
+          reasonMessage: 'Online Browser Web Speech selected.',
+          isOfflineReady: Boolean(readyModel)
+        };
+      }
+      return {
+        engineId: whisperUsable ? 'offline_whisper' : serverSttUsable ? 'online_server_stt' : 'text_only',
+        reasonMessage: 'Browser speech recognition unavailable or offline. Switched to next available engine.',
         isOfflineReady: Boolean(readyModel)
       };
     }
@@ -71,23 +91,23 @@ export class SpeechEngineSelector {
 
     // Automatic capability-driven selection
     if (inputs.isOnline) {
-      if (inputs.browserWebSpeechSupported) {
+      if (webSpeechUsable) {
         return {
           engineId: 'browser_web_speech',
-          reasonMessage: readyModel
-            ? `Online Browser Speech active • Offline ${readyModel} cached for zero-internet use.`
+          reasonMessage: whisperUsable
+            ? `Online Browser Speech active • Offline ${readyModel} cached for zero-internet fallback.`
             : 'Online Browser Web Speech active (zero API key required).',
           isOfflineReady: Boolean(readyModel)
         };
       }
-      if (inputs.serverSttConfigured && inputs.mediaRecorderSupported) {
+      if (serverSttUsable) {
         return {
           engineId: 'online_server_stt',
-          reasonMessage: 'Browser Web Speech unsupported — using MediaRecorder + server transcription.',
+          reasonMessage: 'Browser Web Speech unsupported/unavailable — using MediaRecorder + server transcription.',
           isOfflineReady: Boolean(readyModel)
         };
       }
-      if (readyModel) {
+      if (whisperUsable) {
         return {
           engineId: 'offline_whisper',
           reasonMessage: `Browser Web Speech unavailable — running local offline ${readyModel}.`,
@@ -102,7 +122,7 @@ export class SpeechEngineSelector {
     }
 
     // Offline mode: use genuine downloaded local Whisper model ONLY if verified in Cache Storage
-    if (readyModel) {
+    if (whisperUsable) {
       return {
         engineId: 'offline_whisper',
         reasonMessage: `Offline speech ready (${readyModel}) — processing audio locally on device.`,
@@ -112,7 +132,7 @@ export class SpeechEngineSelector {
 
     return {
       engineId: 'text_only',
-      reasonMessage: 'Offline mode: local speech model not downloaded. Text mode available (download Whisper model when online).',
+      reasonMessage: 'Offline mode: local speech model not downloaded or failed. Text mode available.',
       isOfflineReady: false
     };
   }

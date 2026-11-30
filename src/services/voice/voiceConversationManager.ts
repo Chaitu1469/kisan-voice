@@ -48,6 +48,7 @@ export class VoiceConversationManager {
   private currentLanguage: LanguageCode = 'en';
   private preferredEngine: SpeechEngineId | 'auto' = 'auto';
   private activeEngineId: SpeechEngineId = 'text_only';
+  private failedEngines: Set<SpeechEngineId> = new Set();
   private serverSttConfigured: boolean = false;
 
   private settlingTimer: number | null = null;
@@ -143,7 +144,9 @@ export class VoiceConversationManager {
     }
 
     if (typeof fetch === 'function' && typeof window !== 'undefined') {
-      fetch('/api/stt/status')
+      const controller = new AbortController();
+      const sttTimer = window.setTimeout(() => controller.abort(), 4500);
+      fetch('/api/stt/status', { cache: 'no-store', signal: controller.signal })
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
           if (d && typeof d.serverSttConfigured === 'boolean') {
@@ -151,7 +154,8 @@ export class VoiceConversationManager {
             this.updateCapabilitiesStatus();
           }
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => window.clearTimeout(sttTimer));
     }
   }
 
@@ -202,6 +206,7 @@ export class VoiceConversationManager {
 
   public async setPreferredSpeechEngine(engine: SpeechEngineId | 'auto'): Promise<void> {
     this.preferredEngine = engine;
+    this.failedEngines.clear();
     this.patchAudioState({ preferredSpeechEngine: engine });
     if (this.isSessionActive) {
       const lang = this.currentLanguage;
@@ -233,7 +238,8 @@ export class VoiceConversationManager {
       browserWebSpeechSupported: this.speechRecognition.isSupported(),
       serverSttConfigured: this.serverSttConfigured,
       mediaRecorderSupported: this.onlineAudioEngine.isSupported(),
-      language: this.currentLanguage
+      language: this.currentLanguage,
+      failedEngines: this.failedEngines
     });
 
     const prevEngineId = this.activeEngineId;
@@ -432,7 +438,8 @@ export class VoiceConversationManager {
         browserWebSpeechSupported: this.speechRecognition.isSupported(),
         serverSttConfigured: this.serverSttConfigured,
         mediaRecorderSupported: this.onlineAudioEngine.isSupported(),
-        language
+        language,
+        failedEngines: this.failedEngines
       });
 
       this.activeEngineId = decision.engineId;
@@ -453,6 +460,25 @@ export class VoiceConversationManager {
 
       if (decision.engineId === 'offline_whisper') {
         this.transitionState('LISTENING', 'offline_whisper_ready');
+        if (!offlineModelManager.isWorkerInitialized()) {
+          this.patchAudioState({ sttStatusMessage: 'Warming cached offline Whisper worker...' });
+          void offlineModelManager.verifyAndWarmWorker().then((warmed) => {
+            if (!this.isSessionActive || this.activeEngineId !== 'offline_whisper') return;
+            if (!warmed) {
+              this.failedEngines.add('offline_whisper');
+              this.pauseAllSpeechEngines('offline_worker_init_failed');
+              this.audioManager.stop();
+              this.activeEngineId = 'text_only';
+              this.patchAudioState({
+                activeSpeechEngine: 'text_only',
+                voiceInputAvailable: false,
+                sttStatusMessage: 'Offline Whisper worker failed to initialize from cache. Use text input below.'
+              });
+            } else {
+              this.updateCapabilitiesStatus();
+            }
+          });
+        }
       } else if (conn.isOnline) {
         this.transitionState('LISTENING', 'audio_pipeline_ready');
       } else {
@@ -506,6 +532,28 @@ export class VoiceConversationManager {
           this.patchAudioState({ errorMessage: errMsg, voiceInputAvailable: false, audioBands: undefined });
           this.transitionState('ERROR', `stt_fatal: ${errMsg}`);
         } else {
+          const shouldFallbackEngine =
+            engineId === 'browser_web_speech' &&
+            /requires internet|network|not natively supported|capture issue/i.test(errMsg);
+          if (shouldFallbackEngine && this.isSessionActive && !this.isProcessingTurn) {
+            this.failedEngines.add(engineId);
+            const conn = connectivityService.getState();
+            const nextDecision = speechEngineSelector.selectEngine({
+              preferredEngine: this.preferredEngine,
+              isOnline: conn.isOnline,
+              isSecureContext: typeof window === 'undefined' ? true : window.isSecureContext !== false,
+              browserWebSpeechSupported: this.speechRecognition.isSupported(),
+              serverSttConfigured: this.serverSttConfigured,
+              mediaRecorderSupported: this.onlineAudioEngine.isSupported(),
+              language: this.currentLanguage,
+              failedEngines: this.failedEngines
+            });
+            if (nextDecision.engineId !== engineId) {
+              this.patchAudioState({ sttStatusMessage: `${errMsg} Switching to ${nextDecision.engineId}...` });
+              this.switchEngineMidSession(nextDecision.engineId);
+              return;
+            }
+          }
           this.patchAudioState({ sttStatusMessage: errMsg });
           if (this.isSessionActive && !this.isProcessingTurn && this.masterState === 'FINALIZING_TRANSCRIPT') {
             this.transitionState('LISTENING', 'stt_non_fatal_resume');

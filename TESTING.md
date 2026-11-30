@@ -15,7 +15,7 @@
 |---|---|---|
 | ORT WASM Sync | `node scripts/copy-ort-wasm.mjs` | **PASS** (Synced 8 ONNX Runtime WASM files to `public/ort/`) |
 | TypeScript Check | `node ./node_modules/typescript/bin/tsc --noEmit` | **PASS** (0 errors) |
-| Production Bundle | `node ./node_modules/vite/bin/vite.js build` | **PASS** (`22.33s` — `dist/index.html` 1.32 kB, `dist/assets/index-ICwQKG8t.js` 748.25 kB, `dist/assets/whisperWorker-BVdY3gJU.js` 565.60 kB) |
+| Production Bundle | `node ./node_modules/vite/bin/vite.js build` | **PASS** (`15.07s` — `dist/index.html` 1.32 kB, `dist/assets/index-D35J8993.js` 769.92 kB, `dist/assets/whisperWorker-BVdY3gJU.js` 565.60 kB) |
 
 ---
 
@@ -30,9 +30,9 @@
 | `test/halfDuplexTurn.test.js` | 12 | 0 | Half-duplex turn-taking, echo suppression, speaking cooldown |
 | `test/kisanVoice.test.js` | 48 | 0 | Cotton yellowing multi-turn clarifications (`lower_leaves`, `veins_green`) |
 | `test/voiceStateAndOfflineSync.test.js` | 57 | 0 | 17-state machine transitions, confirmation gating, offline sync queue |
-| `test/hackathonAuditSuite.test.js` | 29 | 0 | All 17 hackathon audit scenarios, `MicLockManager` cross-tab coordination + stale TTL recovery, `FarmerSessionService` `X-Farmer-Id` validation |
-| `test/realVoiceEngineAndCache.test.js` | 30 | 0 | Speech engine fallback, 48kHz->16kHz PCM resampling, opt-in model state, storage quota guard, Android `isFinal` dedup, queued `onend` resume, TTS speed clamping/watchdog, SW `kisan-voice-v5` vs `kisan-voice-asr-models-v1` isolation |
-| **Total Automated Unit Assertions** | **358** | **0** | **All 9 suites passed on final codebase** |
+| `test/hackathonAuditSuite.test.js` | 39 | 0 | Hackathon audit scenarios, `MicLockManager` cross-tab coordination, `FarmerSessionService` `X-Farmer-Id` validation, Farmer Identity extraction/correction/rejection (`Ramesh` -> `Ravi` -> `Suresh`), 45-day cotton yellowing & paddy topic continuity |
+| `test/realVoiceEngineAndCache.test.js` | 34 | 0 | Speech engine selector + runtime failure fallback, 48kHz->16kHz PCM resampling, opt-in model state, storage quota guard, Android `isFinal` dedup, queued `onend` resume, TTS speed clamping/watchdog, SW `kisan-voice-v5` vs `kisan-voice-asr-models-v1`, `vercel.json` `/ort/` exclusion, `ConnectivityService` cold-start 503 retry & backend-outage independence |
+| **Total Automated Unit Assertions** | **372** | **0** | **All 9 suites passed on final codebase** |
 
 ---
 
@@ -43,7 +43,7 @@ Executed cleanly against live Express (`:5000` & `:3000`), Vite dev (`:5173`), O
 | Suite | Result | Verified Behaviors |
 |---|---|---|
 | `test/masterDeployAndVoiceCheck.mjs` | **PASS** | Vercel serverless `api/index.js` (`/api/health`, `/api/storage/status` ephemeral mode), port `3000` serving `./dist`, 14 `GET` API JSON endpoints HTTP `200`, malformed JSON `400`, `/api/ai/status` & `/api/chat` honest `KEY_NOT_SET` `503`, `/api/stt/status`, `/api/version` (`kisan-voice-v5`), `/api/transcribe` `503`, `X-Farmer-Id` multi-user tenant isolation + invalid ID `400` rejection |
-| `test/repairVerificationE2E.mjs` | **PASS** | `/api/tts/status`, `/api/tts` audio output (`en` 18,624 B, `te` 21,504 B, `hi` 22,464 B), `400 UNSUPPORTED_LANGUAGE`, offline ledger sync & duplicate `idempotencyKey` protection |
+| `test/repairVerificationE2E.mjs` | **PASS** | `/api/tts/status`, `/api/tts` audio output (`en` 18,624 B, `te` 21,696 B, `hi` 22,464 B), `400 UNSUPPORTED_LANGUAGE`, offline ledger sync & duplicate `idempotencyKey` protection |
 | `test/syncServerE2E.mjs` | **7 passed, 0 failed** | Dual boot (`:5000` + `:5173`), Vite `/api/*` reverse proxy, idempotent queue replay prevention, stale version conflict flag, live `/api/weather` |
 | `test/singleCommandStartup.mjs` | **PASS** | Single-script backend + frontend boot, reverse proxy forwarding, clean shutdown |
 | `test/browserRealCapabilities.mjs` | **PASS** | Both **Google Chrome** & **Microsoft Edge**: `/ort/ort-wasm-simd-threaded.wasm` HTTP `200`, SW `kisan-voice-v5` active, opt-in Whisper catalog (`NOT INSTALLED` initially), live `getUserMedia` `Test Mic Capture` -> `Real Capture OK`, multi-turn UI + two-tab mic lock conflict (`another Kisan Voice browser tab`) |
@@ -58,12 +58,12 @@ Measured inside `test/offlineWhisperAirplaneE2E.mjs` using `Xenova/whisper-tiny`
 | Metric | Observed Measurement |
 |---|---|
 | Cached Model Size (`Xenova/whisper-tiny` q8) | `43,622,127` bytes (~41.6 MiB across 7 model files; 13 assets in Cache Storage) |
-| Cold Worker Pipeline Load (Airplane Mode) | `5,006 ms` |
-| Live Fake-Mic UI Turn (`test/fixtures/en_cotton.wav`, 3.66s VAD capture + cold pipeline + inference) | `18,677 ms` end-to-end -> *"I am growing cotton leaves or turning yellow."* (`9,393 ms` worker inference, main-thread heap `18 MB`) |
-| Warm Full-Clip English (`en_cotton.wav`, 5.13s) | `4,570 ms` (**RTF = `0.89`**, **WER = `0.13`** -> *"I am growing cotton leaves our turning yellow."*) |
-| Warm Hindi Clip (pre-offline `/api/tts` MP3: *"मेरा नाम रवि है"*) | `4,030 ms` (*"mirror nam Ravi"*, phonetic decoding with `whisper-tiny` q8) |
-| Warm Telugu Clip (pre-offline `/api/tts` MP3: *"నా పేరు రవి"*) | `5,022 ms` (*"Now Peru Ravi"*, phonetic decoding of *"నా పేరు రవి"* with `whisper-tiny` q8) |
-| Post-Benchmark Main-Thread JS Heap | `5 MB` (ONNX WASM weights isolated inside Web Worker) |
+| Cold Worker Pipeline Load (Airplane Mode) | `4,051 ms` |
+| Live Fake-Mic UI Turn (`test/fixtures/en_cotton.wav`, 3.67s VAD capture + worker init/inference) | `10,157 ms` end-to-end -> *"I am growing cotton leaves or turning yellow."* (`5,792 ms` worker inference, main-thread heap `10 MB`) |
+| Warm Full-Clip English (`en_cotton.wav`, 5.13s) | `3,066 ms` (**RTF = `0.60`**, **WER = `0.13`** -> *"I am growing cotton leaves our turning yellow."*) |
+| Warm Hindi Clip (pre-offline `/api/tts` MP3: *"मेरा नाम रवि है"*) | `2,309 ms` (*"mirror nam Ravi"*, phonetic decoding with `whisper-tiny` q8) |
+| Warm Telugu Clip (pre-offline `/api/tts` MP3: *"నా పేరు రవి"*) | `2,331 ms` (*"Now Peru Ravi"*, phonetic decoding of *"నా పేరు రవి"* with `whisper-tiny` q8) |
+| Post-Benchmark Main-Thread JS Heap | `11 MB` (ONNX WASM weights isolated inside Web Worker) |
 
 ---
 

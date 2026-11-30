@@ -23,7 +23,8 @@ export interface ActivePendingQuestion {
     | 'purchase_cost'
     | 'usage_product'
     | 'usage_field'
-    | 'inventory_scope';
+    | 'inventory_scope'
+    | 'farmer_name';
   data?: Record<string, any>;
 }
 
@@ -37,7 +38,8 @@ export class ConversationContextManager {
   public currentLanguage: LanguageCode;
   public history: ConversationTurn[] = [];
 
-  // Active Farm Memory
+  // Active Farm Memory (sessionFarmerName stays session-scoped unless farmer saves profile)
+  public sessionFarmerName: string | null = null;
   public farmerProfile: FarmerProfile | null = null;
   public activeFarm: Farm | null = null;
   public fields: Field[] = [];
@@ -68,6 +70,10 @@ export class ConversationContextManager {
     return {
       activeCrop: null,
       cropVariety: null,
+      cropAgeDays: null,
+      growthStage: null,
+      symptomDuration: null,
+      soilType: null,
       detectedProblem: null,
       symptomsConfirmed: [],
       symptomsDenied: [],
@@ -83,6 +89,7 @@ export class ConversationContextManager {
 
   public resetSessionOnly(): void {
     this.sessionId = `kv-sess-${Date.now()}`;
+    this.sessionFarmerName = null;
     this.history = [];
     this.pendingQuestion = null;
     this.context = this.createInitialContext(

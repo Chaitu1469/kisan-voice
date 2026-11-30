@@ -274,7 +274,17 @@ async function main() {
     const engineOfflineRes = await client.evalAsync(`(async () => {
       const startBtn = Array.from(document.querySelectorAll('button')).find(b => (b.textContent || '').toLowerCase().includes('start voice'));
       startBtn?.click();
-      await new Promise(r => setTimeout(r, 1200));
+      for (let i = 0; i < 20; i++) {
+        await new Promise(r => setTimeout(r, 300));
+        const uiText = document.body.textContent || '';
+        if (uiText.includes('Offline Local Whisper')) {
+          return {
+            usesOfflineWhisper: true,
+            usesTextFallbackOnly: uiText.includes('Text Input Mode'),
+            uiSnippet: uiText.slice(0, 300)
+          };
+        }
+      }
       const uiText = document.body.textContent || '';
       return {
         usesOfflineWhisper: uiText.includes('Offline Local Whisper'),
@@ -282,7 +292,7 @@ async function main() {
         uiSnippet: uiText.slice(0, 300)
       };
     })()`);
-    assert.equal(engineOfflineRes.usesOfflineWhisper, true, 'App automatically switched to Offline Local Whisper in Airplane Mode!');
+    assert.equal(engineOfflineRes.usesOfflineWhisper, true, `App automatically switched to Offline Local Whisper in Airplane Mode! Got: ${engineOfflineRes.uiSnippet}`);
 
     // Wait while Chrome captures `--use-file-for-fake-audio-capture=en_cotton.wav` -> VAD -> Worker Whisper transcribes!
     const getFarmerTextsJs = `Array.from(document.querySelectorAll('p')).filter(p => p.closest('.bg-emerald-800') && !p.textContent.includes('Welcome to Kisan Voice')).map(p => p.textContent.trim()).filter(Boolean)`;

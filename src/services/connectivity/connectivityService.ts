@@ -1,9 +1,13 @@
 import { ConnectivityState, ConnectivityStatus } from '../../types';
 
+const HEALTH_TIMEOUT_MS = 6500;
+const INTERNET_PROBE_TIMEOUT_MS = 3500;
+const HEALTH_RETRY_BACKOFF_MS = 550;
+
 export class ConnectivityService {
-  private isOnline: boolean = 
-    typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean' 
-      ? navigator.onLine 
+  private isOnline: boolean =
+    typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean'
+      ? navigator.onLine
       : true;
   private isSimulatedOffline: boolean = false;
   private isChecking: boolean = false;
@@ -11,13 +15,17 @@ export class ConnectivityService {
   private apiServerReachable: boolean = true;
   private internetReachable: boolean = true;
   private lastChecked: string = new Date().toISOString();
+  private lastSuccessfulHealthCheck: string | null = null;
+  private lastApiError: string | null = null;
+  private lastHealthLatencyMs: number | null = null;
+  private lastFailureKind: ConnectivityState['lastFailureKind'] = 'none';
   private consecutiveFailures: number = 0;
   private listeners: ((state: ConnectivityState) => void)[] = [];
   private checkIntervalId: number | null = null;
+  private activeProbePromise: Promise<ConnectivityState> | null = null;
 
   constructor() {
     if (typeof window !== 'undefined') {
-      // 1. Browser network events
       window.addEventListener('online', () => {
         console.log('[Connectivity] Browser online event detected. Verifying connectivity...');
         this.consecutiveFailures = 0;
@@ -29,17 +37,14 @@ export class ConnectivityService {
         this.handleOfflineEvent();
       });
 
-      // 2. Visibility change event: recheck when user switches back to app tab
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {
           this.verifyRealConnectivity();
         }
       });
 
-      // 3. Initial check
       this.verifyRealConnectivity();
 
-      // 4. Periodic lightweight check every 25 seconds
       this.checkIntervalId = window.setInterval(() => {
         this.verifyRealConnectivity();
       }, 25000);
@@ -53,78 +58,164 @@ export class ConnectivityService {
     this.internetReachable = false;
     this.apiServerReachable = false;
     this.status = 'offline';
+    this.lastFailureKind = 'offline';
+    this.lastApiError = 'Device is offline (navigator.onLine=false)';
     this.lastChecked = new Date().toISOString();
     this.notify();
   }
 
+  private async probeSingleHealthAttempt(): Promise<{
+    ok: boolean;
+    latencyMs: number;
+    retryable: boolean;
+    failureKind: ConnectivityState['lastFailureKind'];
+    errorMsg: string | null;
+  }> {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS);
+    const t0 = Date.now();
+    try {
+      const response = await fetch('/api/health', {
+        method: 'GET',
+        cache: 'no-store',
+        signal: controller.signal
+      });
+      clearTimeout(timeoutId);
+      const latencyMs = Date.now() - t0;
+
+      if (!response.ok) {
+        const retryable = response.status === 502 || response.status === 503 || response.status === 504;
+        return {
+          ok: false,
+          latencyMs,
+          retryable,
+          failureKind: 'http_error',
+          errorMsg: `/api/health HTTP ${response.status}`
+        };
+      }
+
+      const contentType = response.headers?.get?.('content-type') || '';
+      if (contentType && !contentType.includes('application/json')) {
+        return {
+          ok: false,
+          latencyMs,
+          retryable: false,
+          failureKind: 'http_error',
+          errorMsg: `Unexpected non-JSON health response (${contentType})`
+        };
+      }
+
+      const data = await response.json().catch(() => null);
+      if (!data || data.status !== 'ok') {
+        return {
+          ok: false,
+          latencyMs,
+          retryable: false,
+          failureKind: 'http_error',
+          errorMsg: 'Malformed /api/health payload'
+        };
+      }
+
+      return { ok: true, latencyMs, retryable: false, failureKind: 'none', errorMsg: null };
+    } catch (err: any) {
+      clearTimeout(timeoutId);
+      const latencyMs = Date.now() - t0;
+      const isTimeout = err?.name === 'AbortError';
+      return {
+        ok: false,
+        latencyMs,
+        retryable: true,
+        failureKind: isTimeout ? 'timeout' : 'network',
+        errorMsg: isTimeout
+          ? `/api/health timeout after ${HEALTH_TIMEOUT_MS}ms (serverless cold start or slow link)`
+          : err?.message || 'Network request failed'
+      };
+    }
+  }
+
   /**
    * Real multi-layered connectivity verification:
-   * Checks both local backend health and public internet reachability.
+   * Shares a single in-flight probe, tolerates Vercel cold starts via bounded 6.5s timeout +
+   * 1 controlled backoff retry, and never conflates backend outages with offline browser state.
    */
-  public async verifyRealConnectivity(isImmediate = false): Promise<ConnectivityState> {
+  public verifyRealConnectivity(isImmediate = false): Promise<ConnectivityState> {
     if (this.isSimulatedOffline) {
       this.notify();
-      return this.getState();
+      return Promise.resolve(this.getState());
     }
 
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      this.handleOfflineEvent();
+      return Promise.resolve(this.getState());
+    }
+
+    if (this.activeProbePromise) {
+      return this.activeProbePromise;
+    }
+
+    this.activeProbePromise = this.executeConnectivityProbe(isImmediate).finally(() => {
+      this.activeProbePromise = null;
+    });
+
+    return this.activeProbePromise;
+  }
+
+  private async executeConnectivityProbe(isImmediate: boolean): Promise<ConnectivityState> {
     this.isChecking = true;
     if (isImmediate) {
       this.notify();
     }
 
     let backendOk = false;
-    const isBrowserOnline = 
-      typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean' 
-        ? navigator.onLine 
+    const isBrowserOnline =
+      typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean'
+        ? navigator.onLine
         : true;
     let internetOk = isBrowserOnline;
 
     try {
-      // Step 1: Probe local backend endpoint (/api/health)
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 2500);
-
-      try {
-        const response = await fetch('/api/health', {
-          method: 'GET',
-          cache: 'no-store',
-          signal: controller.signal
-        });
-        clearTimeout(timeoutId);
-        backendOk = response.ok;
-      } catch (backendErr) {
-        clearTimeout(timeoutId);
-        backendOk = false;
+      let attempt = await this.probeSingleHealthAttempt();
+      if (!attempt.ok && attempt.retryable && isBrowserOnline) {
+        await new Promise((r) => setTimeout(r, HEALTH_RETRY_BACKOFF_MS));
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          attempt = await this.probeSingleHealthAttempt();
+        }
       }
 
-      // Step 2: Probe general internet reachability if backend failed
-      if (!backendOk) {
-        if (navigator.onLine) {
+      backendOk = attempt.ok;
+      this.lastHealthLatencyMs = attempt.latencyMs;
+      this.lastFailureKind = attempt.failureKind;
+
+      if (backendOk) {
+        this.lastSuccessfulHealthCheck = new Date().toISOString();
+        this.lastApiError = null;
+        internetOk = true;
+      } else {
+        this.lastApiError = attempt.errorMsg || 'Backend API unreachable';
+        if (isBrowserOnline) {
+          const inetController = new AbortController();
+          const inetTimeoutId = setTimeout(() => inetController.abort(), INTERNET_PROBE_TIMEOUT_MS);
           try {
-            // Quick ping to public endpoint
-            const inetController = new AbortController();
-            const inetTimeoutId = setTimeout(() => inetController.abort(), 2500);
-
-            const inetRes = await fetch('https://api.open-meteo.com/v1/forecast?latitude=20&longitude=78&current=temperature_2m', {
-              method: 'HEAD',
-              cache: 'no-store',
-              mode: 'no-cors',
-              signal: inetController.signal
-            }).catch(() => null);
-
+            const inetRes = await fetch(
+              'https://api.open-meteo.com/v1/forecast?latitude=20&longitude=78&current=temperature_2m',
+              {
+                method: 'HEAD',
+                cache: 'no-store',
+                mode: 'no-cors',
+                signal: inetController.signal
+              }
+            ).catch(() => null);
             clearTimeout(inetTimeoutId);
-            internetOk = inetRes !== null || navigator.onLine;
+            internetOk = inetRes !== null;
           } catch {
-            internetOk = navigator.onLine;
+            clearTimeout(inetTimeoutId);
+            internetOk = false;
           }
         } else {
           internetOk = false;
         }
-      } else {
-        internetOk = true;
       }
 
-      // Step 3: Determine accurate status
       this.apiServerReachable = backendOk;
       this.internetReachable = internetOk;
 
@@ -133,23 +224,25 @@ export class ConnectivityService {
         this.status = 'online';
         this.isOnline = true;
       } else if (internetOk) {
-        // Internet is up, but backend is unreachable
+        // General internet works even though backend is temporarily unreachable
         this.consecutiveFailures = 0;
         this.status = 'server_unavailable';
-        this.isOnline = true; // Still allow internet features like Web Speech & Weather!
+        this.isOnline = true;
       } else {
         this.consecutiveFailures++;
-        if (this.consecutiveFailures >= 2 || !navigator.onLine) {
+        if (this.consecutiveFailures >= 2 || !isBrowserOnline) {
           this.status = 'offline';
           this.isOnline = false;
         } else {
           this.status = 'limited';
         }
       }
-    } catch (err) {
+    } catch (err: any) {
       console.warn('[Connectivity] Check encountered error:', err);
-      this.status = navigator.onLine ? 'limited' : 'offline';
-      this.isOnline = navigator.onLine;
+      this.lastFailureKind = 'network';
+      this.lastApiError = err?.message || 'Connectivity probe error';
+      this.status = isBrowserOnline ? 'limited' : 'offline';
+      this.isOnline = isBrowserOnline;
     } finally {
       this.isChecking = false;
       this.lastChecked = new Date().toISOString();
@@ -167,6 +260,7 @@ export class ConnectivityService {
       this.status = 'offline';
       this.apiServerReachable = false;
       this.internetReachable = false;
+      this.lastFailureKind = 'offline';
     } else {
       this.verifyRealConnectivity(true);
     }
@@ -204,6 +298,10 @@ export class ConnectivityService {
       isOnline: isOnlineNow,
       isChecking: this.isChecking,
       lastChecked: this.lastChecked,
+      lastSuccessfulHealthCheck: this.lastSuccessfulHealthCheck,
+      lastApiError: this.lastApiError,
+      lastHealthLatencyMs: this.lastHealthLatencyMs,
+      lastFailureKind: browserExplicitOffline ? 'offline' : this.lastFailureKind,
       apiServerReachable: isOnlineNow ? this.apiServerReachable : false,
       internetReachable: isOnlineNow ? this.internetReachable : false,
       statusLabel: browserExplicitOffline && !this.isSimulatedOffline ? 'Offline' : this.getStatusLabel()

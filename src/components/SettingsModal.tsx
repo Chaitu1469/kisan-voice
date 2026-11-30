@@ -95,9 +95,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const refreshDiagnostics = async () => {
     const headers = farmerSessionService.getHeaders();
-    fetch('/api/storage/status', { headers }).then((r) => (r.ok ? r.json() : null)).then((d) => d && setServiceStatus(d)).catch(() => {});
-    fetch('/api/ai/status', { headers }).then((r) => (r.ok ? r.json() : null)).then((d) => d && setAiStatus(d)).catch(() => {});
-    fetch('/api/stt/status', { headers }).then((r) => (r.ok ? r.json() : null)).then((d) => d && setSttStatus(d)).catch(() => {});
+    const fetchWithTimeout = (url: string) => {
+      const controller = new AbortController();
+      const tid = window.setTimeout(() => controller.abort(), 5000);
+      return fetch(url, { headers, cache: 'no-store', signal: controller.signal })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null)
+        .finally(() => window.clearTimeout(tid));
+    };
+    fetchWithTimeout('/api/storage/status').then((d) => d && setServiceStatus(d));
+    fetchWithTimeout('/api/ai/status').then((d) => d && setAiStatus(d));
+    fetchWithTimeout('/api/stt/status').then((d) => d && setSttStatus(d));
 
     if (onProbeCapabilities) {
       onProbeCapabilities().then((rep) => rep && setCapReport(rep)).catch(() => {});
@@ -154,7 +162,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setFarmerSwitchStatus(`Active farmer session switched to "${farmerIdInput.trim()}". Server sync is now isolated to this account.`);
   };
 
-  const recentDiagEvents = capabilityDetectionService.getRecentDiagnostics().slice(-4).reverse();
+  const recentDiagEvents = capabilityDetectionService.getRecentDiagnostics().slice(-5).reverse();
+  const localTranscriptionStatus = offlineModelManager.getLastTranscriptionStatus();
+  const anyWhisperModelState =
+    modelStatuses['Xenova/whisper-tiny']?.state === 'worker_ready' || modelStatuses['Xenova/whisper-base']?.state === 'worker_ready'
+      ? 'Ready'
+      : modelStatuses['Xenova/whisper-tiny']?.state === 'loading_worker' || modelStatuses['Xenova/whisper-base']?.state === 'loading_worker'
+      ? 'Loading'
+      : modelStatuses['Xenova/whisper-tiny']?.state === 'downloading' || modelStatuses['Xenova/whisper-base']?.state === 'downloading'
+      ? `Downloading (${Math.max(modelStatuses['Xenova/whisper-tiny']?.progressPercent || 0, modelStatuses['Xenova/whisper-base']?.progressPercent || 0)}%)`
+      : modelStatuses['Xenova/whisper-tiny']?.state === 'error' || modelStatuses['Xenova/whisper-base']?.state === 'error'
+      ? 'Error'
+      : capReport?.offlineModelReady
+      ? 'Cached (Verify Worker)'
+      : 'Download required';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in">
@@ -288,6 +309,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             <span className="px-2 py-1 rounded-lg bg-emerald-100 text-emerald-900 font-bold text-[11px]">
                               {st.state === 'worker_ready' ? 'Worker Ready' : 'Cached Ready'}
                             </span>
+                            {st.state === 'cached_ready' && (
+                              <button
+                                onClick={() => offlineModelManager.verifyAndWarmWorker(item.modelId)}
+                                className="px-2 py-1 rounded-lg bg-stone-800 hover:bg-stone-900 text-white font-bold text-[10px]"
+                                title="Initialize & verify Web Worker from cache"
+                              >
+                                Load Worker
+                              </button>
+                            )}
                             <button
                               onClick={() => offlineModelManager.deleteModel(item.modelId)}
                               className="p-1.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50"
@@ -398,8 +428,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
               <div className="p-2 rounded-lg bg-white border border-stone-200">
                 <span className="text-stone-500">Local Offline Whisper Status: </span>
-                <strong className={capReport?.offlineModelReady ? 'text-emerald-800' : 'text-amber-700'}>
-                  {capReport?.offlineModelReady ? `READY (${capReport.readyOfflineModelId})` : 'NOT INSTALLED (Download above or use text)'}
+                <strong className={capReport?.offlineWorkerInitialized ? 'text-emerald-800' : capReport?.offlineModelReady ? 'text-amber-700' : 'text-stone-700'}>
+                  {capReport?.offlineWorkerInitialized
+                    ? `READY (${capReport.readyOfflineModelId})`
+                    : capReport?.offlineModelReady
+                    ? `CACHED (${capReport.readyOfflineModelId} — Click Load Worker)`
+                    : 'NOT INSTALLED (Download above or use text)'}
                 </strong>
               </div>
               <div className="p-2 rounded-lg bg-white border border-stone-200 sm:col-span-2">
@@ -412,7 +446,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {recentDiagEvents.length > 0 && (
               <div className="p-2.5 rounded-lg bg-white border border-stone-200 text-[10px] text-stone-600 space-y-1">
-                <div className="font-bold text-stone-700 uppercase">Sanitized Voice Engine Telemetry (Zero Raw Audio Logged)</div>
+                <div className="font-bold text-stone-700 uppercase">Diagnostic Event Log (Zero Secrets / Zero Raw Audio)</div>
                 {recentDiagEvents.map((ev, idx) => (
                   <div key={idx} className="font-mono truncate">
                     {ev.timestamp.slice(11, 19)} [{ev.engineId}] {ev.event} {ev.audioFormat || ''} {ev.audioBytes ? `${ev.audioBytes}B` : ''} {ev.latencyMs ? `${ev.latencyMs}ms` : ''} {ev.failureReason || ''}
@@ -422,51 +456,82 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
           </div>
 
-          {/* Separated 10-Layer Capability Status Matrix */}
+          {/* Truthful Independent Capability Status Matrix */}
           <div className="space-y-2">
-            <h3 className="font-bold text-emerald-950 text-sm">Live Capability Status (Online &amp; Offline Breakdown)</h3>
+            <h3 className="font-bold text-emerald-950 text-sm">Truthful Service Status Panel (Independent Layers)</h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <div className="p-3 rounded-xl bg-stone-50 border border-stone-200">
-                <span className="text-stone-500 block">1. Internet Connectivity:</span>
+                <span className="text-stone-500 block">Internet:</span>
                 <span className={`font-bold ${connectivity?.internetReachable ? 'text-emerald-800' : 'text-amber-700'}`}>
-                  {connectivity?.internetReachable ? 'Online (Internet Reachable)' : 'Offline (No Internet)'}
+                  {connectivity?.internetReachable ? 'Online' : 'Offline'}
                 </span>
               </div>
               <div className="p-3 rounded-xl bg-stone-50 border border-stone-200">
-                <span className="text-stone-500 block">2. Backend API Connectivity:</span>
+                <span className="text-stone-500 block">Backend API:</span>
                 <span className={`font-bold ${connectivity?.apiServerReachable ? 'text-emerald-800' : 'text-amber-700'}`}>
-                  {connectivity?.apiServerReachable ? 'Connected (/api/health OK)' : 'Backend Unreachable'}
+                  {connectivity?.apiServerReachable
+                    ? `Connected (/api/health OK${connectivity.lastHealthLatencyMs != null ? ` · ${connectivity.lastHealthLatencyMs}ms` : ''})`
+                    : 'Unreachable'}
+                </span>
+                <span className="block text-[10px] text-stone-500 mt-0.5 truncate">
+                  Last OK: {connectivity?.lastSuccessfulHealthCheck ? connectivity.lastSuccessfulHealthCheck.slice(11, 19) : 'None yet'}
+                  {connectivity?.lastApiError ? ` • Last Error: ${connectivity.lastApiError}` : ''}
                 </span>
               </div>
               <div className="p-3 rounded-xl bg-stone-50 border border-stone-200">
-                <span className="text-stone-500 block">3. External AI Provider:</span>
-                <span className={`font-bold ${aiStatus?.configured ? 'text-emerald-800' : 'text-amber-700'}`}>
-                  {aiStatus?.statusLabel || 'KEY NOT SET — Local ICAR Guidance Active'}
+                <span className="text-stone-500 block">Browser Microphone:</span>
+                <span className={`font-bold ${capReport?.micPermission === 'denied' ? 'text-red-700' : 'text-emerald-800'}`}>
+                  {capReport?.micPermission === 'denied'
+                    ? 'Permission denied'
+                    : capReport?.getUserMediaSupported
+                    ? `Available (${capReport?.audioInputCount ?? 0} inputs, ${capReport?.micPermission || 'prompt'})`
+                    : 'Unavailable'}
+                </span>
+                {micTestResult.ok !== undefined && (
+                  <span className="block text-[10px] text-stone-500 mt-0.5 truncate">
+                    Last Mic Test: {micTestResult.ok ? `OK (${micTestResult.sampleLevel}/100)` : `Failed (${micTestResult.error})`}
+                  </span>
+                )}
+              </div>
+              <div className="p-3 rounded-xl bg-stone-50 border border-stone-200">
+                <span className="text-stone-500 block">Browser Speech Recognition:</span>
+                <span className={`font-bold ${capReport?.speechRecognitionSupported ? 'text-emerald-800' : 'text-amber-700'}`}>
+                  {capReport?.speechRecognitionSupported ? 'Available' : 'Unavailable'}
+                </span>
+                <span className="block text-[10px] text-stone-500 mt-0.5">
+                  Selected STT: {audioState?.activeSpeechEngine || 'auto'}
                 </span>
               </div>
               <div className="p-3 rounded-xl bg-stone-50 border border-stone-200">
-                <span className="text-stone-500 block">4. Speech Recognition (Online / Offline):</span>
-                <span className={`font-bold ${audioState?.voiceInputAvailable === false ? 'text-amber-700' : 'text-emerald-800'}`}>
-                  {audioState?.micLockConflict
-                    ? 'Paused (Held by Another Tab)'
-                    : audioState?.activeSpeechEngine === 'offline_whisper'
-                    ? 'Offline Local Whisper Active'
-                    : audioState?.voiceInputAvailable === false
-                    ? 'Text Input Mode Active'
-                    : 'Online Web Speech Active'}
+                <span className="text-stone-500 block">Local Whisper &amp; Transcription:</span>
+                <span className={`font-bold ${anyWhisperModelState === 'Ready' ? 'text-emerald-800' : 'text-amber-700'}`}>
+                  Model: {anyWhisperModelState} • Local STT:{' '}
+                  {localTranscriptionStatus.status === 'working'
+                    ? `Working (${localTranscriptionStatus.latencyMs}ms)`
+                    : localTranscriptionStatus.status === 'failed'
+                    ? 'Failed'
+                    : 'Not tested'}
                 </span>
               </div>
               <div className="p-3 rounded-xl bg-stone-50 border border-stone-200">
-                <span className="text-stone-500 block">5. Text-to-Speech (TTS):</span>
+                <span className="text-stone-500 block">Browser TTS &amp; Offline TTS ({language}):</span>
                 <span className="font-bold text-emerald-800">
-                  {audioState?.ttsStatus || 'Browser SpeechSynthesis + /api/tts'}
-                  {` (External Key: ${serviceStatus?.externalTtsKeyStatus || 'KEY NOT SET'})`}
+                  Browser TTS: {(capReport?.localTtsVoicesCount ?? 0) > 0 ? `Available (${capReport?.localTtsVoicesCount})` : 'Unavailable'}
+                </span>
+                <span className={`block text-[10px] mt-0.5 font-semibold ${capReport?.offlineTtsSupportedForLanguage ? 'text-emerald-700' : 'text-amber-700'}`}>
+                  Offline TTS: {capReport?.offlineTtsSupportedForLanguage ? 'Available (Local OS Voice Verified)' : 'Unavailable offline'} • {audioState?.ttsStatus || 'Auto'}
                 </span>
               </div>
               <div className="p-3 rounded-xl bg-stone-50 border border-stone-200">
-                <span className="text-stone-500 block">6. Local Knowledge &amp; IndexedDB Sync:</span>
+                <span className="text-stone-500 block">External AI Provider &amp; Local Knowledge:</span>
+                <span className={`font-bold ${aiStatus?.configured ? 'text-emerald-800' : 'text-stone-800'}`}>
+                  AI Key: {aiStatus?.configured ? 'Configured' : 'KEY NOT SET'} • Local Knowledge: Available
+                </span>
+              </div>
+              <div className="p-3 rounded-xl bg-stone-50 border border-stone-200">
+                <span className="text-stone-500 block">Local Database &amp; Sync Queue:</span>
                 <span className="font-bold text-emerald-800 capitalize">
-                  {(syncState?.globalStatus || 'online').replace(/_/g, ' ')} • Pending: {syncState?.pendingCount ?? 0}
+                  IndexedDB: Available • Sync: {(syncState?.pendingCount ?? 0) > 0 ? `Pending (${syncState?.pendingCount})` : 'Synced (0 pending)'}
                 </span>
               </div>
             </div>

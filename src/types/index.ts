@@ -92,6 +92,10 @@ export interface ConversationTurn {
 export interface ConversationContext {
   activeCrop: string | null;
   cropVariety: string | null;
+  cropAgeDays?: number | null;
+  growthStage?: string | null;
+  symptomDuration?: string | null;
+  soilType?: string | null;
   detectedProblem: string | null;
   symptomsConfirmed: string[];
   symptomsDenied: string[];
@@ -235,6 +239,7 @@ export interface CapabilityReport {
   storageUsageBytes: number | null;
   deviceMemoryGb: number | null;
   offlineModelReady: boolean;
+  offlineWorkerInitialized?: boolean;
   readyOfflineModelId: OfflineModelId | null;
   recommendedEngine: SpeechEngineId;
 }
@@ -383,6 +388,10 @@ export interface ConnectivityState {
   isOnline: boolean;
   isChecking: boolean;
   lastChecked: string;
+  lastSuccessfulHealthCheck?: string | null;
+  lastApiError?: string | null;
+  lastHealthLatencyMs?: number | null;
+  lastFailureKind?: 'timeout' | 'network' | 'http_error' | 'offline' | 'none';
   apiServerReachable: boolean;
   internetReachable: boolean;
   statusLabel: string;

@@ -10,6 +10,7 @@ import { SpeechEngineSelector } from '../src/services/speech/speechEngineSelecto
 import { OfflineModelManager, OFFLINE_MODEL_CATALOG } from '../src/services/speech/offlineModelManager.ts';
 import { AudioManager } from '../src/services/audio/audioManager.ts';
 import { indexedDbService } from '../src/services/storage/indexedDbService.ts';
+import { ConnectivityService } from '../src/services/connectivity/connectivityService.ts';
 
 let passed = 0;
 let failed = 0;
@@ -252,8 +253,70 @@ async function runTests() {
   assert(swSrc.includes("event.request.mode === 'navigate'") && swSrc.includes("cache: 'no-cache'"), 'SW uses network-first for HTML/navigation');
   assert(swSrc.includes('/^kisan-voice-v\\d+$/') && !swSrc.includes('indexedDB.deleteDatabase'), 'SW cleanup deletes only old app-shell caches and NEVER deletes IndexedDB or Whisper models');
 
+  const vercelJson = JSON.parse(fs.readFileSync(path.resolve('vercel.json'), 'utf-8'));
+  const catchAllRule = vercelJson.rewrites?.find((r) => r.destination === '/index.html');
+  assert(Boolean(catchAllRule && catchAllRule.source.includes('ort/')), 'vercel.json excludes /ort/ from SPA fallback rewrite');
+
   delete globalThis.SpeechSynthesisUtterance;
   delete globalThis.window;
+
+  // 8. ConnectivityService Cold-Start Backoff Retry & Backend Outage Independence
+  console.log('\n--- ConnectivityService Cold-Start Retry & Outage Independence ---');
+  const origFetch = globalThis.fetch;
+  let healthCalls = 0;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/api/health')) {
+      healthCalls++;
+      if (healthCalls === 1) {
+        return { ok: false, status: 503, headers: { get: () => 'application/json' }, json: async () => ({}) };
+      }
+      return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ status: 'ok' }) };
+    }
+    return { ok: true, status: 200 };
+  };
+  const connSvc = new ConnectivityService();
+  const coldRecoveryState = await connSvc.verifyRealConnectivity();
+  assert(
+    healthCalls === 2 && coldRecoveryState.apiServerReachable === true && coldRecoveryState.status === 'online',
+    `ConnectivityService recovered automatically after 1st-attempt cold-start 503 (calls=${healthCalls})`
+  );
+
+  // Simulate persistent backend 503 outage while public internet reachable
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/api/health')) {
+      return { ok: false, status: 503, headers: { get: () => 'application/json' }, json: async () => ({}) };
+    }
+    return { ok: true, status: 200 };
+  };
+  const outageState = await connSvc.verifyRealConnectivity();
+  assert(
+    outageState.apiServerReachable === false &&
+      outageState.internetReachable === true &&
+      outageState.isOnline === true &&
+      outageState.status === 'server_unavailable' &&
+      Boolean(outageState.lastApiError),
+    `Backend outage classifies server_unavailable while keeping online services enabled (err="${outageState.lastApiError}")`
+  );
+  connSvc.destroy();
+  globalThis.fetch = origFetch;
+
+  // Engine selector runtime failure fallback check
+  const fallbackSelector = new SpeechEngineSelector();
+  const failedSet = new Set(['browser_web_speech']);
+  const runtimeFallbackDecision = fallbackSelector.selectEngine({
+    preferredEngine: 'auto',
+    isOnline: true,
+    isSecureContext: true,
+    browserWebSpeechSupported: true,
+    serverSttConfigured: true,
+    mediaRecorderSupported: true,
+    language: 'en',
+    failedEngines: failedSet
+  });
+  assert(
+    runtimeFallbackDecision.engineId === 'online_server_stt',
+    `VoiceEngineSelector skips failed browser_web_speech and falls back to ${runtimeFallbackDecision.engineId}`
+  );
 
   console.log('\n===================================================================');
   console.log(`📊 REAL VOICE ENGINE & CACHE SUITE: ${passed} passed, ${failed} failed`);

@@ -305,6 +305,7 @@ export class SpeechSynthesisService {
 
   public isLanguageSpeakable(language: LanguageCode, isOnline: boolean): boolean {
     if (isOnline && typeof Audio !== 'undefined' && this.isOnlineTtsAvailable()) return true;
+    if (!isOnline) return this.hasLocalInstalledVoiceForLanguage(language);
     return this.hasLocalVoiceForLanguage(language);
   }
 
@@ -315,7 +316,7 @@ export class SpeechSynthesisService {
     if (this.hasLocalInstalledVoiceForLanguage(language)) {
       return 'Local TTS available';
     }
-    if (this.hasLocalVoiceForLanguage(language)) {
+    if (isOnline && this.hasLocalVoiceForLanguage(language)) {
       return 'Browser speech available';
     }
     return isOnline ? 'TTS provider unavailable' : 'Offline voice unavailable';

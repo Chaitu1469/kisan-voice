@@ -221,6 +221,56 @@ async function runTests() {
   tabB.releaseLock();
   delete globalThis.window;
 
+  // Scenario G/H/I/J + Structured 45-Day Cotton Analysis + Identity Isolation
+  console.log('\n--- Round 2 Farmer Identity & Structured Crop Analysis ---');
+  const idEngine = new ConversationEngine('en');
+  const introRes = idEngine.processFarmerTurn('My name is Ramesh.');
+  assert(
+    introRes.intent === 'identity' && introRes.responseText.includes('Ramesh'),
+    `Extracts and greets farmer Ramesh ("${introRes.responseText}")`
+  );
+  assert(idEngine.getFarmerName() === 'Ramesh', 'Stores session farmer name Ramesh');
+
+  const growCottonRes = idEngine.processFarmerTurn('I am growing cotton.');
+  assert(
+    growCottonRes.responseText.includes('Ramesh') && idEngine.getContext().activeCrop === 'Cotton',
+    `Remembers Ramesh across crop turn ("${growCottonRes.responseText}")`
+  );
+  assert(idEngine.getFarmerName() === 'Ramesh', 'Does NOT mistake crop Cotton for person name');
+
+  const ageYellowRes = idEngine.processFarmerTurn('I planted cotton 45 days ago. Now the leaves are becoming yellow.');
+  assert(
+    idEngine.getContext().cropAgeDays === 45 &&
+      ageYellowRes.responseText.includes('Ramesh') &&
+      ageYellowRes.responseText.includes('45 days') &&
+      !ageYellowRes.isDiagnosticComplete,
+    `Extracts 45 days + asks follow-up before diagnosing ("${ageYellowRes.responseText}")`
+  );
+
+  const nameCorrRes = idEngine.processFarmerTurn('My name is actually Ravi.');
+  assert(
+    idEngine.getFarmerName() === 'Ravi' && nameCorrRes.responseText.includes('Ravi'),
+    `Corrects farmer name to Ravi without hitting numeric record correction ("${nameCorrRes.responseText}")`
+  );
+
+  const rejectNameRes = idEngine.processFarmerTurn("Don't call me Ravi.");
+  assert(
+    idEngine.getFarmerName() === null && rejectNameRes.responseText.toLowerCase().includes('what should i call you'),
+    `Clears rejected name and asks clarification ("${rejectNameRes.responseText}")`
+  );
+
+  idEngine.processFarmerTurn('Call me Suresh.');
+  assert(idEngine.getFarmerName() === 'Suresh', 'Sets name via "Call me Suresh."');
+
+  const paddySwitchRes = idEngine.processFarmerTurn('What about paddy?');
+  assert(
+    idEngine.getContext().activeCrop === 'Paddy / Rice' && paddySwitchRes.responseText.includes('Suresh'),
+    `Switches crop cleanly to Paddy on "What about paddy?" while retaining Suresh`
+  );
+
+  idEngine.resetContext();
+  assert(idEngine.getFarmerName() === null, 'Session reset isolates farmer identity cleanly');
+
   console.log('\n===============================================================');
   console.log(`📊 AUDIT SUITE RESULT: ${passed} passed, ${failed} failed`);
   console.log('===============================================================');

@@ -37,6 +37,12 @@ export class OfflineModelManager {
   private worker: Worker | null = null;
   private isWorkerReady = false;
   private activeLoadPromise: Promise<boolean> | null = null;
+  private lastLocalTranscription: {
+    status: 'not_tested' | 'working' | 'failed';
+    latencyMs?: number;
+    timestamp?: string;
+    error?: string;
+  } = { status: 'not_tested' };
   private pendingRequests = new Map<
     string,
     { resolve: (val: any) => void; reject: (err: Error) => void; timer: number }
@@ -118,6 +124,26 @@ export class OfflineModelManager {
     return Boolean(st && (st.state === 'cached_ready' || st.state === 'worker_ready'));
   }
 
+  public isWorkerInitialized(): boolean {
+    return this.isWorkerReady;
+  }
+
+  public getLastTranscriptionStatus() {
+    return { ...this.lastLocalTranscription };
+  }
+
+  public async verifyAndWarmWorker(modelId?: OfflineModelId): Promise<boolean> {
+    const target = modelId || this.isAnyModelCachedReady() || this.selectedModelId;
+    const st = this.statuses.get(target);
+    if (!st || (st.state !== 'cached_ready' && st.state !== 'worker_ready')) {
+      return false;
+    }
+    if (this.isWorkerReady && this.selectedModelId === target) {
+      return true;
+    }
+    return this.downloadAndLoadModel(target, { localFilesOnly: true });
+  }
+
   public async checkStorageQuota(modelId: OfflineModelId = this.selectedModelId): Promise<{
     supported: boolean;
     sufficient: boolean;
@@ -168,12 +194,14 @@ export class OfflineModelManager {
     for (const item of OFFLINE_MODEL_CATALOG) {
       const rec = persistedMap[item.modelId];
       const matchingUrls = cacheKeys.filter((u) => u.includes(item.modelId));
-      const hasOnnxWeight = matchingUrls.some((u) => u.includes('.onnx') || u.includes('tokenizer'));
+      const hasEncoder = matchingUrls.some((u) => u.includes('encoder_model'));
+      const hasDecoder = matchingUrls.some((u) => u.includes('decoder_model'));
+      const hasOnnxWeight = (hasEncoder && hasDecoder) || matchingUrls.some((u) => u.includes('.onnx'));
       const existing = this.statuses.get(item.modelId)!;
 
       if (rec && (matchingUrls.length >= 2 || hasOnnxWeight || cacheKeys.length === 0)) {
-        // Keep cached_ready if cache files verify (in non-Cache environments fall back only if verified previously)
-        if (typeof caches === 'undefined' || hasOnnxWeight) {
+        // Require real ONNX asset verification when Browser Cache Storage exists
+        if (typeof caches === 'undefined' || (hasOnnxWeight && matchingUrls.length >= 2)) {
           existing.state = this.isWorkerReady && this.selectedModelId === item.modelId ? 'worker_ready' : 'cached_ready';
           existing.progressPercent = 100;
           existing.downloadedBytes = rec.cachedBytes || item.approxSizeMb * 1024 * 1024;
@@ -217,7 +245,13 @@ export class OfflineModelManager {
 
       if (msg.type === 'progress' && msg.modelId) {
         const st = this.statuses.get(msg.modelId);
-        if (st && st.state !== 'cached_ready' && st.state !== 'worker_ready') {
+        if (
+          st &&
+          st.state !== 'cached_ready' &&
+          st.state !== 'worker_ready' &&
+          st.state !== 'loading_worker' &&
+          st.state !== 'verifying'
+        ) {
           st.state = 'downloading';
           st.downloadedBytes = msg.loaded || st.downloadedBytes;
           if (msg.total > 0) st.totalBytes = msg.total;
@@ -431,19 +465,38 @@ export class OfflineModelManager {
     language: LanguageCode
   ): Promise<{ text: string; latencyMs: number }> {
     const modelId = this.isAnyModelCachedReady() || this.selectedModelId;
-    if (!this.isWorkerReady) {
-      const ok = await this.downloadAndLoadModel(modelId, { localFilesOnly: true });
-      if (!ok) {
-        throw new Error('Offline Whisper model could not load from local cache.');
+    try {
+      if (!audioPcm16k || audioPcm16k.length === 0) {
+        throw new Error('Captured audio buffer is empty.');
       }
-    }
+      if (!this.isWorkerReady) {
+        const ok = await this.downloadAndLoadModel(modelId, { localFilesOnly: true });
+        if (!ok) {
+          throw new Error('Offline Whisper model could not load from local cache.');
+        }
+      }
 
-    const res = await this.sendWorkerCommand(
-      { type: 'transcribe', audioPcm16k, language },
-      35000,
-      [audioPcm16k.buffer]
-    );
-    return { text: String(res?.text || ''), latencyMs: Number(res?.latencyMs || 0) };
+      const res = await this.sendWorkerCommand(
+        { type: 'transcribe', audioPcm16k, language },
+        35000,
+        [audioPcm16k.buffer]
+      );
+      const text = String(res?.text || '');
+      const latencyMs = Number(res?.latencyMs || 0);
+      this.lastLocalTranscription = {
+        status: 'working',
+        latencyMs,
+        timestamp: new Date().toISOString()
+      };
+      return { text, latencyMs };
+    } catch (err: any) {
+      this.lastLocalTranscription = {
+        status: 'failed',
+        timestamp: new Date().toISOString(),
+        error: err?.message || 'Worker transcription error'
+      };
+      throw err;
+    }
   }
 }
 

@@ -155,6 +155,9 @@ export class SyncManager {
     let conflicts = 0;
     let failed = 0;
 
+    const syncController = new AbortController();
+    const syncTimeout = setTimeout(() => syncController.abort(), 8000);
+
     try {
       const response = await fetch('/api/sync/operations', {
         method: 'POST',
@@ -162,8 +165,10 @@ export class SyncManager {
           'Content-Type': 'application/json',
           ...farmerSessionService.getHeaders()
         },
-        body: JSON.stringify({ operations: eligibleOps })
+        body: JSON.stringify({ operations: eligibleOps }),
+        signal: syncController.signal
       });
+      clearTimeout(syncTimeout);
 
       if (!response.ok) {
         throw new Error(`Sync HTTP ${response.status}`);
@@ -241,6 +246,7 @@ export class SyncManager {
         this.syncNow().catch(() => {});
       }, 4000);
     } finally {
+      clearTimeout(syncTimeout);
       this.isSyncing = false;
       await this.notify();
     }

@@ -49,23 +49,31 @@ export const LiveVisualizer: React.FC<LiveVisualizerProps> = ({
   });
 
   const getVisualStatusText = () => {
-    if (isMuted) return 'Microphone Muted (IDLE)';
+    if (isMuted) return 'Muted — Ready';
     if (masterState === 'INITIALIZING_AUDIO' || masterState === 'AUDIO_INITIALIZATION') {
-      return 'REQUESTING_PERMISSION — Checking Microphone';
+      return 'Initializing — Checking Microphone';
     }
-    if (masterState === 'OFFLINE') return 'OFFLINE_UNAVAILABLE — Text / Offline Model Mode';
-    if (masterState === 'ERROR' || !voiceInputAvailable) return 'ERROR / Voice Input Unavailable — Use Text Input';
-    if (masterState === 'FINALIZING_TRANSCRIPT') return 'PROCESSING_AUDIO — Finalizing Transcript';
+    if (masterState === 'OFFLINE') return 'Ready (Offline Text / Cached Model)';
+    if (masterState === 'ERROR' || !voiceInputAvailable) return 'Error — Voice Input Unavailable (Use Text Input)';
+    if (masterState === 'FINALIZING_TRANSCRIPT') {
+      return activeSpeechEngine === 'offline_whisper'
+        ? 'Offline processing — Local Whisper Transcribing'
+        : 'Transcribing — Finalizing Transcript';
+    }
     if (masterState === 'PROCESSING' || masterState === 'UNDERSTANDING' || masterState === 'EXECUTING') {
-      return 'THINKING — Generating Response';
+      return 'Thinking — Generating Response';
     }
     if (masterState === 'AUDIO_SETTLING' || masterState === 'INTERRUPTED') {
-      return 'STOPPING — Settling Audio Channel';
+      return 'Settling — Preparing Microphone';
     }
-    if (isSpeaking) return 'SPEAKING — Audio Playing';
-    if (speechDetected) return 'TRANSCRIBING — Capturing Real Speech';
-    if (isListening) return 'LISTENING — Speak Naturally';
-    return 'IDLE';
+    if (isSpeaking) return 'Speaking — Audio Playing';
+    if (speechDetected) {
+      return activeSpeechEngine === 'offline_whisper'
+        ? 'Offline processing — Capturing Local Speech'
+        : 'Transcribing — Capturing Real Speech';
+    }
+    if (isListening) return 'Listening — Speak Naturally';
+    return 'Ready';
   };
 
   const engineBadgeLabel =

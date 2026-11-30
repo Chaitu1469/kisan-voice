@@ -161,6 +161,7 @@ function getAiProviderConfig() {
 
 // Health Check Endpoint
 app.get('/api/health', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   const aiCfg = getAiProviderConfig();
   res.json({
     status: 'ok',
@@ -179,6 +180,7 @@ app.get('/api/health', (req, res) => {
 
 // Optional AI Provider Status & Proxy Route (Never fabricates AI output when unconfigured)
 app.get('/api/ai/status', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   const aiCfg = getAiProviderConfig();
   res.json({
     configured: Boolean(aiCfg),
@@ -189,6 +191,7 @@ app.get('/api/ai/status', (_req, res) => {
 
 // Speech-to-Text Provider Status & Cache Version Routes (Never fabricates transcripts)
 app.get('/api/stt/status', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   const sttKey = (process.env.STT_PROVIDER_API_KEY || process.env.OPENAI_API_KEY || '').trim();
   res.json({
     serverSttConfigured: Boolean(sttKey),
@@ -241,18 +244,30 @@ app.post('/api/transcribe', async (req, res) => {
     if (language) form.append('language', language);
 
     const baseUrl = (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '');
-    const resp = await fetch(`${baseUrl}/audio/transcriptions`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${sttKey}` },
-      body: form
-    });
+    const sttController = new AbortController();
+    const sttTimer = setTimeout(() => sttController.abort(), 12000);
+    let resp;
+    try {
+      resp = await fetch(`${baseUrl}/audio/transcriptions`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sttKey}` },
+        body: form,
+        signal: sttController.signal
+      });
+    } finally {
+      clearTimeout(sttTimer);
+    }
     if (!resp.ok) {
       return res.status(502).json({ available: false, reason: 'PROVIDER_ERROR', status: resp.status });
     }
     const data = await resp.json();
     return res.json({ available: true, transcript: (data?.text || '').trim() });
   } catch (err) {
-    return res.status(503).json({ available: false, reason: 'NETWORK_UNREACHABLE', message: err?.message || 'Transcription failed' });
+    return res.status(503).json({
+      available: false,
+      reason: err?.name === 'AbortError' ? 'TIMEOUT' : 'NETWORK_UNREACHABLE',
+      message: err?.message || 'Transcription failed'
+    });
   }
 });
 

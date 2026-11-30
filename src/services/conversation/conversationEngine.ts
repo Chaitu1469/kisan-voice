@@ -139,6 +139,10 @@ export class ConversationEngine {
     return { ...this.context };
   }
 
+  public getFarmerName(): string | null {
+    return this.ctxManager.sessionFarmerName || this.ctxManager.farmerProfile?.name || null;
+  }
+
   public getHistory(): ConversationTurn[] {
     return [...this.ctxManager.history];
   }
@@ -363,6 +367,9 @@ export class ConversationEngine {
     this.addTurn(farmerTurn);
     indexedDbService.saveTurn(farmerTurn).catch(() => {});
 
+    // Extract background agricultural metadata (crop age, growth stage, soil type, symptom duration)
+    this.extractStructuredAgriculturalEntities(textLower, textTrimmed);
+
     // 1. Pending Transaction Confirmation ("Yes" / "No")
     if (this.pendingConfirmation) {
       // Allow explicit topic switch even during confirmation ("Actually, tell me the weather")
@@ -371,6 +378,10 @@ export class ConversationEngine {
         if (confirmRes) return this.finalizeIntent(confirmRes);
       }
     }
+
+    // 1.5 Farmer Conversational Identity ("My name is Ramesh", "Call me Ravi", "Don't call me Ramesh", "Save my profile")
+    const identityRes = this.checkFarmerIdentityIntent(textLower, textTrimmed);
+    if (identityRes) return this.finalizeIntent(identityRes);
 
     // 2. Spoken Corrections / Deletions ("Cancel that entry", "I said 3 kg, not 5", "only 2 kg remaining")
     const correctionRes = this.checkSpokenCorrection(textLower, textTrimmed);
@@ -417,6 +428,9 @@ export class ConversationEngine {
       textLower.includes('switched to') ||
       textLower.includes('ask about') ||
       textLower.includes('talk about') ||
+      textLower.includes('what about ') ||
+      textLower.includes('how about ') ||
+      textLower.includes('tell me about ') ||
       textLower.includes('problem with my');
 
     if (isCropSwitchPhrase) {
@@ -424,6 +438,7 @@ export class ConversationEngine {
       this.detectCrop(textLower);
       if (this.context.activeCrop) {
         const crop = this.context.activeCrop;
+        const farmerName = this.getFarmerName();
         const isProblemStatementOnly =
           textLower.includes('problem with') &&
           !textLower.includes('yellow') &&
@@ -440,24 +455,31 @@ export class ConversationEngine {
           this.context.symptomsConfirmed = [];
           this.ctxManager.lastTopicCrop = crop;
           const msg = this.getLocalizedText({
-            en: `Certainly — let's check your ${crop.toLowerCase()} crop. What symptoms are you noticing on the leaves, stems, or growth?`,
-            te: `తప్పకుండా — మీ ${crop} పంటను పరిశీలిద్దాం. ఆకులు, కాండం లేదా పెరుగుదలలో ఏ లక్షణాలు కనిపిస్తున్నాయి?`,
-            hi: `बिल्कुल — आइए आपकी ${crop} फसल की जांच करें। पत्तियों, तने या वृद्धि में कौन से लक्षण दिख रहे हैं?`
+            en: `Certainly${farmerName ? `, ${farmerName}` : ''} — let's check your ${crop.toLowerCase()} crop. What symptoms are you noticing on the leaves, stems, or growth?`,
+            te: `తప్పకుండా${farmerName ? ` ${farmerName} గారూ` : ''} — మీ ${crop} పంటను పరిశీలిద్దాం. ఆకులు, కాండం లేదా పెరుగుదలలో ఏ లక్షణాలు కనిపిస్తున్నాయి?`,
+            hi: `बिल्कुल${farmerName ? ` ${farmerName} जी` : ''} — आइए आपकी ${crop} फसल की जांच करें। पत्तियों, तने या वृद्धि में कौन से लक्षण दिख रहे हैं?`
           });
           this.addAssistantTurn(msg);
           return this.finalizeIntent({ responseText: msg, isDiagnosticComplete: false, intent: 'agricultural' });
         }
 
-        if (this.context.activeCrop !== prevCrop || textLower.includes('ask about') || textLower.includes('talk about') || textLower.includes('switch to')) {
+        if (
+          this.context.activeCrop !== prevCrop ||
+          textLower.includes('ask about') ||
+          textLower.includes('talk about') ||
+          textLower.includes('what about') ||
+          textLower.includes('how about') ||
+          textLower.includes('switch to')
+        ) {
           this.context.pendingClarification = null;
           this.context.detectedProblem = null;
           this.context.questionsAsked = [];
           this.context.symptomsConfirmed = [];
           this.ctxManager.lastTopicCrop = crop;
           const msg = this.getLocalizedText({
-            en: `Certainly. Switched your active crop context to ${crop}. How can I help with your ${crop.toLowerCase()} crop?`,
-            te: `తప్పకుండా. మీ ప్రస్తుత పంటను ${crop} కు మార్చాను. మీ ${crop} పంట గురించి ఏం సహాయం చేయమంటారు?`,
-            hi: `बिल्कुल। आपकी सक्रिय फसल अब ${crop} पर बदल दी गई है। अपनी ${crop} फसल के बारे में क्या मदद चाहिए?`
+            en: `Certainly${farmerName ? `, ${farmerName}` : ''}. Switched your active crop context to ${crop}. How can I help with your ${crop.toLowerCase()} crop?`,
+            te: `తప్పకుండా${farmerName ? ` ${farmerName} గారూ` : ''}. మీ ప్రస్తుత పంటను ${crop} కు మార్చాను. మీ ${crop} పంట గురించి ఏం సహాయం చేయమంటారు?`,
+            hi: `बिल्कुल${farmerName ? ` ${farmerName} जी` : ''}। आपकी सक्रिय फसल अब ${crop} पर बदल दी गई है। अपनी ${crop} फसल के बारे में क्या मदद चाहिए?`
           });
           this.addAssistantTurn(msg);
           return this.finalizeIntent({ responseText: msg, isDiagnosticComplete: true, intent: 'agricultural' });
@@ -515,11 +537,12 @@ export class ConversationEngine {
       this.detectCrop(textLower);
       if (this.context.activeCrop) {
         const crop = this.context.activeCrop;
+        const farmerName = this.getFarmerName();
         this.ctxManager.lastTopicCrop = crop;
         const msg = this.getLocalizedText({
-          en: `How is your ${crop.toLowerCase()} crop growing? Are you noticing any changes in the leaves, stems, or growth?`,
-          te: `మీ ${crop} పంట ఎలా పెరుగుతోంది? ఆకులు, కాండం లేదా పెరుగుదలలో ఏమైనా మార్పులు కనిపిస్తున్నాయా?`,
-          hi: `आपकी ${crop} फसल कैसी बढ़ रही है? क्या पत्तियों, तने या वृद्धि में कोई बदलाव दिख रहा है?`
+          en: `${farmerName ? `Understood, ${farmerName}. ` : ''}How is your ${crop.toLowerCase()} crop growing, and what would you like to know about it? Are you noticing any changes in the leaves, stems, or growth?`,
+          te: `${farmerName ? `${farmerName} గారూ, అర్థమైంది. ` : ''}మీ ${crop} పంట ఎలా పెరుగుతోంది? ఆకులు, కాండం లేదా పెరుగుదలలో ఏమైనా మార్పులు కనిపిస్తున్నాయా?`,
+          hi: `${farmerName ? `समझ गया, ${farmerName} जी। ` : ''}आपकी ${crop} फसल कैसी बढ़ रही है? क्या पत्तियों, तने या वृद्धि में कोई बदलाव दिख रहा है?`
         });
         this.addAssistantTurn(msg);
         return this.finalizeIntent({ responseText: msg, isDiagnosticComplete: false, intent: 'agricultural' });
@@ -1550,6 +1573,32 @@ export class ConversationEngine {
   private handlePendingQuestion(textLower: string, rawText: string): ProcessedResponse | null {
     const pq = this.ctxManager.pendingQuestion;
     if (!pq) return null;
+
+    if (pq.type === 'farmer_name') {
+      if (textLower.includes('?') || textLower.includes('weather') || textLower.includes('price') || hasExplicitCropMention(textLower)) {
+        this.ctxManager.pendingQuestion = null;
+        return null;
+      }
+      const candidate = extractFarmerName(rawText) || extractSingleNameCandidate(rawText);
+      if (!candidate) {
+        const retryMsg = this.getLocalizedText({
+          en: 'Sorry, I still missed your name. Please just say your first name clearly, like "Ramesh" or "My name is Ramesh".',
+          te: 'క్షమించండి, మీ పేరు స్పష్టంగా అర్థం కాలేదు. దయచేసి మీ పేరు చెప్పండి.',
+          hi: 'क्षमा करें, आपका नाम स्पष्ट नहीं हुआ। कृपया अपना नाम बताएं, जैसे "रमेश"।'
+        });
+        this.addAssistantTurn(retryMsg);
+        return { responseText: retryMsg, isDiagnosticComplete: false, intent: 'identity' };
+      }
+      this.ctxManager.sessionFarmerName = candidate;
+      this.ctxManager.pendingQuestion = null;
+      const msg = this.getLocalizedText({
+        en: `Nice to meet you, ${candidate}. How can I help you with your farming today?`,
+        te: `పరిచయం అయినందుకు సంతోషం, ${candidate} గారూ. ఈరోజు మీ వ్యవసాయ పనుల్లో ఎలా సహాయపడగలను?`,
+        hi: `आपसे मिलकर खुशी हुई, ${candidate} जी। आज आपकी खेती में मैं क्या मदद कर सकता हूँ?`
+      });
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: false, intent: 'identity' };
+    }
 
     // 1. Crop selection slot ("Chilli", "Cotton", etc.)
     if (pq.type === 'crop') {
@@ -3319,6 +3368,7 @@ export class ConversationEngine {
   private handleAgriculturalDiagnosisMatches(matches: { record: AgriculturalRecord }[], textLower: string): ProcessedResponse {
     const topMatch = matches[0].record;
     this.context.possibleRecordIds = matches.map((m) => m.record.id);
+    const farmerName = this.getFarmerName();
 
     if (topMatch.id === 'cotton-mg-deficiency') {
       this.context.activeCrop = 'Cotton';
@@ -3331,10 +3381,16 @@ export class ConversationEngine {
         this.context.questionsAsked.push('lower_leaves');
         this.context.pendingClarification = 'lower_leaves';
 
+        const ageNoteEn = this.context.cropAgeDays
+          ? ` — at ${this.context.cropAgeDays} days into your cotton crop${this.context.growthStage ? ` (${this.context.growthStage})` : ''},`
+          : '';
+        const ageNoteTe = this.context.cropAgeDays ? ` (సుమారు ${this.context.cropAgeDays} రోజుల వయసులో)` : '';
+        const ageNoteHi = this.context.cropAgeDays ? ` (लगभग ${this.context.cropAgeDays} दिन की अवस्था में)` : '';
+
         const responseText = this.getLocalizedText({
-          en: 'I understand your cotton leaves are changing color. Are the older lower leaves turning yellow or reddish first?',
-          te: 'మీ ప్రత్తి ఆకులు రంగు మారుతున్నాయని అర్థమైంది. ముందుగా క్రింది పాత ఆకులు పసుపు లేదా ఎరుపు రంగులోకి మారుతున్నాయా?',
-          hi: 'मैं समझ गया कि आपकी कपास की पत्तियां रंग बदल रही हैं। क्या पहले नीचे की पुरानी पत्तियां पीली या लाल हो रही हैं?'
+          en: `I understand${farmerName ? `, ${farmerName}` : ''}${ageNoteEn} your cotton leaves are turning yellow. Because yellowing can come from nutrient deficiency, moisture stress, or pests, let's check carefully: are the older lower leaves turning yellow first, or are the new upper leaves also affected?`,
+          te: `అర్థమైంది${farmerName ? ` ${farmerName} గారూ` : ''}${ageNoteTe}. మీ ప్రత్తి ఆకులు పసుపు రంగులోకి మారుతున్నాయని గమనించాను. ముందుగా క్రింది పాత ఆకులు పసుపు లేదా ఎరుపు రంగులోకి మారుతున్నాయా, లేక పై కొత్త ఆకులలో కూడా ఉందా?`,
+          hi: `मैं समझ गया${farmerName ? `, ${farmerName} जी` : ''}${ageNoteHi} कि आपकी कपास की पत्तियां पीली हो रही हैं। सटीक कारण जानने के लिए बताएं: क्या पहले नीचे की पुरानी पत्तियां पीली या लाल हो रही हैं, या ऊपर की नई पत्तियां भी प्रभावित हैं?`
         });
         this.addAssistantTurn(responseText);
         return { responseText, suggestedFollowUp: 'lower_leaves', isDiagnosticComplete: false, intent: 'agricultural' };
@@ -3777,6 +3833,204 @@ export class ConversationEngine {
     return { responseText, isDiagnosticComplete: true, intent: 'pending_work_query' };
   }
 
+  private extractStructuredAgriculturalEntities(textLower: string, rawText: string): void {
+    const detectedCrop = extractCropFromText(textLower);
+    if (detectedCrop && !this.ctxManager.pendingQuestion && !textLower.includes('switch') && !textLower.includes('ask about')) {
+      if (!this.context.activeCrop) {
+        this.context.activeCrop = detectedCrop;
+        this.ctxManager.lastTopicCrop = detectedCrop;
+      }
+    }
+
+    // Extract crop age ("planted 45 days ago", "45 days old", "6 weeks ago", "2 months")
+    const daysMatch =
+      textLower.match(/(\d+)\s*(?:days?|రోజులు|రోజుల|दिन)\s*(?:ago|old|back|క్రితం|కిందట|पहले|पुराना)?/i) ||
+      textLower.match(/(?:planted|sown|crop)\s+(?:is\s+)?(\d+)\s*days?/i);
+    if (daysMatch) {
+      const days = parseInt(daysMatch[1], 10);
+      if (days > 0 && days <= 365) {
+        this.context.cropAgeDays = days;
+        this.context.growthStage = inferGrowthStage(this.context.activeCrop || detectedCrop, days);
+      }
+    } else {
+      const weeksMatch = textLower.match(/(\d+)\s*weeks?\s*(?:ago|old)?/i);
+      const monthsMatch = textLower.match(/(\d+)\s*months?\s*(?:ago|old)?/i);
+      if (weeksMatch) {
+        const days = parseInt(weeksMatch[1], 10) * 7;
+        this.context.cropAgeDays = days;
+        this.context.growthStage = inferGrowthStage(this.context.activeCrop || detectedCrop, days);
+      } else if (monthsMatch) {
+        const days = parseInt(monthsMatch[1], 10) * 30;
+        this.context.cropAgeDays = days;
+        this.context.growthStage = inferGrowthStage(this.context.activeCrop || detectedCrop, days);
+      }
+    }
+
+    // Extract soil type if explicitly mentioned
+    if (/black soil|regur|నల్ల రేగడి|काली मिट्टी/i.test(rawText)) {
+      this.context.soilType = 'Black Cotton Soil';
+    } else if (/red soil|ఎర్ర నేల|लाल मिट्टी/i.test(rawText)) {
+      this.context.soilType = 'Red Soil';
+    } else if (/sandy|loam|ఇసుక నేల|बलुई/i.test(rawText)) {
+      this.context.soilType = 'Sandy Loam';
+    }
+
+    // Extract symptom duration ("for 3 days", "since yesterday", "for a week")
+    const durMatch = textLower.match(/(?:since\s+yesterday|last\s+week|for\s+\d+\s+(?:days?|weeks?))/i);
+    if (durMatch) {
+      this.context.symptomDuration = durMatch[0];
+    }
+  }
+
+  private checkFarmerIdentityIntent(textLower: string, rawText: string): ProcessedResponse | null {
+    // Do not intercept farm land registration ("I have 2 acres and my name is Ravi")
+    if (/\b(?:acre|acres|land|farm|hectare)\b/i.test(textLower) || rawTextIncludesAny(rawText, ['ఎకర', 'एकड़', 'పొలం', 'जमीन'])) {
+      return null;
+    }
+
+    // Query: "What is my name?" / "Who am I?"
+    if (
+      textLower.includes('what is my name') ||
+      textLower.includes("what's my name") ||
+      textLower.includes('do you remember my name') ||
+      rawText.includes('నా పేరు ఏమిటి') ||
+      rawText.includes('मेरा नाम क्या')
+    ) {
+      const current = this.getFarmerName();
+      const msg = current
+        ? this.getLocalizedText({
+            en: `Your name is ${current}. How can I help with your farming today?`,
+            te: `మీ పేరు ${current}. మీ పొలం గురించి ఎలా సహాయపడగలను?`,
+            hi: `आपका नाम ${current} है। आज खेती में मैं आपकी क्या मदद कर सकता हूँ?`
+          })
+        : this.getLocalizedText({
+            en: "You haven't introduced your name yet in this session. What should I call you?",
+            te: 'ఈ సెషన్‌లో మీ పేరు ఇంకా చెప్పలేదు. మిమ్మల్ని ఏమని పిలవాలి?',
+            hi: 'आपने इस सत्र में अभी तक अपना नाम नहीं बताया है। मैं आपको किस नाम से बुलाऊं?'
+          });
+      if (!current) {
+        this.ctxManager.pendingQuestion = { type: 'farmer_name' };
+      }
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: false, intent: 'identity' };
+    }
+
+    // Explicit profile persistence consent ("Save my profile", "Remember my name")
+    if (
+      (textLower.includes('save my profile') ||
+        textLower.includes('save my name') ||
+        textLower.includes('remember my name') ||
+        rawText.includes('ప్రొఫైల్ సేవ్')) &&
+      this.getFarmerName()
+    ) {
+      const current = this.getFarmerName()!;
+      const profile: FarmerProfile = {
+        id: this.ctxManager.farmerProfile?.id || 'farmer-primary',
+        name: current,
+        preferredLanguage: this.currentLanguage,
+        state: this.context.state || 'Andhra Pradesh',
+        district: this.context.district || 'Guntur',
+        createdAt: this.ctxManager.farmerProfile?.createdAt || Date.now(),
+        updatedAt: Date.now()
+      };
+      this.ctxManager.farmerProfile = profile;
+      indexedDbService.saveFarmerProfile(profile).catch(() => {});
+      const msg = this.getLocalizedText({
+        en: `Saved your farmer profile (${current}) locally on this device.`,
+        te: `మీ పేరు (${current}) ఈ పరికరంలో మీ రైతు ప్రొఫైల్‌గా భద్రపరచబడింది.`,
+        hi: `आपकी किसान प्रोफ़ाइल (${current}) इस डिवाइस पर सुरक्षित सहेज ली गई है।`
+      });
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: true, intent: 'identity' };
+    }
+
+    // Reject / reset old name ("Don't call me Ramesh", optionally with "call me Ravi")
+    const rejectNameMatch = textLower.match(/\b(?:don't|do not|stop)\s+call(?:ing)?\s+me\s+([a-z\u0900-\u097F\u0C00-\u0C7F]+)/i);
+    if (rejectNameMatch) {
+      const replacementText = rawText.replace(/^.*?\b(?:don't|do not|stop)\s+call(?:ing)?\s+me\s+[a-zA-Z\u0900-\u097F\u0C00-\u0C7F]+[,.]?\s*/i, '');
+      const newName = replacementText ? extractFarmerName(replacementText) : null;
+      if (newName) {
+        this.ctxManager.sessionFarmerName = newName;
+        if (this.ctxManager.farmerProfile) {
+          this.ctxManager.farmerProfile.name = newName;
+          indexedDbService.saveFarmerProfile(this.ctxManager.farmerProfile).catch(() => {});
+        }
+        const msg = this.getLocalizedText({
+          en: `Understood, I will call you ${newName} from now on. How can I help with your farming today?`,
+          te: `సరే, ఇక నుండి మిమ్మల్ని ${newName} అని పిలుస్తాను. మీ పంట గురించి చెప్పండి.`,
+          hi: `ठीक है, अब से मैं आपको ${newName} कहूँगा। आज खेती में क्या मदद चाहिए?`
+        });
+        this.addAssistantTurn(msg);
+        return { responseText: msg, isDiagnosticComplete: false, intent: 'identity' };
+      }
+      const rejected = rejectNameMatch[1];
+      this.ctxManager.sessionFarmerName = null;
+      if (this.ctxManager.farmerProfile) {
+        this.ctxManager.farmerProfile = null;
+      }
+      this.ctxManager.pendingQuestion = { type: 'farmer_name' };
+      const msg = this.getLocalizedText({
+        en: `Okay, I won't call you ${rejected}. What should I call you?`,
+        te: `సరే, మిమ్మల్ని ${rejected} అని పిలవను. మీ పేరు ఏమిటో చెప్పగలరా?`,
+        hi: `ठीक है, मैं आपको ${rejected} नहीं कहूँगा। मैं आपको किस नाम से बुलाऊं?`
+      });
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: false, intent: 'identity' };
+    }
+
+    // Explicit self-introduction or name correction
+    const hasExplicitIntroCue =
+      /\b(?:my name is|call me|change my name to|my name was)\b/i.test(textLower) ||
+      /^\s*this is\s+[A-Z]/i.test(rawText.trim()) ||
+      /^\s*i am\s+[A-Z][a-z]+\s*[.!]?$/i.test(rawText.trim()) ||
+      rawText.includes('నా పేరు') ||
+      rawText.includes('मेरा नाम') ||
+      textLower.includes('mera naam');
+
+    if (!hasExplicitIntroCue) return null;
+
+    const extracted = extractFarmerName(rawText);
+    if (!extracted) {
+      // Only ask for clarification when explicitly using "my name is" / "call me" / "change my name to"
+      if (/\b(?:my name is|call me|change my name to)\b/i.test(textLower) || rawText.includes('నా పేరు') || rawText.includes('मेरा नाम')) {
+        this.ctxManager.pendingQuestion = { type: 'farmer_name' };
+        const clarifyMsg = this.getLocalizedText({
+          en: 'I want to make sure I heard your name clearly. What should I call you?',
+          te: 'మీ పేరు స్పష్టంగా వినబడలేదు. మిమ్మల్ని ఏమని పిలవాలి?',
+          hi: 'मैं आपका नाम सही से सुनना चाहता हूँ। कृपया बताएं आपको किस नाम से बुलाऊं?'
+        });
+        this.addAssistantTurn(clarifyMsg);
+        return { responseText: clarifyMsg, isDiagnosticComplete: false, intent: 'identity' };
+      }
+      return null;
+    }
+
+    const prevName = this.getFarmerName();
+    this.ctxManager.sessionFarmerName = extracted;
+    if (this.ctxManager.farmerProfile) {
+      this.ctxManager.farmerProfile.name = extracted;
+      this.ctxManager.farmerProfile.updatedAt = Date.now();
+      indexedDbService.saveFarmerProfile(this.ctxManager.farmerProfile).catch(() => {});
+    }
+    this.ctxManager.pendingQuestion = null;
+
+    const isCorrection = prevName && (textLower.includes('actually') || textLower.includes('change my name'));
+    const msg = isCorrection
+      ? this.getLocalizedText({
+          en: `Got it, I've updated your name to ${extracted}. How can I help you with your farming today?`,
+          te: `సరే, మీ పేరును ${extracted} గా మార్చాను. మీ వ్యవసాయ పనుల్లో ఏం సహాయం చేయమంటారు?`,
+          hi: `समझ गया, मैंने आपका नाम ${extracted} कर दिया है। आज खेती में मैं आपकी क्या मदद कर सकता हूँ?`
+        })
+      : this.getLocalizedText({
+          en: `Nice to meet you, ${extracted}. How can I help you with your farming today?`,
+          te: `పరిచయం అయినందుకు సంతోషం, ${extracted} గారూ. ఈరోజు మీ వ్యవసాయ పనుల్లో ఎలా సహాయపడగలను?`,
+          hi: `आपसे मिलकर खुशी हुई, ${extracted} जी। आज आपकी खेती में मैं क्या मदद कर सकता हूँ?`
+        });
+
+    this.addAssistantTurn(msg);
+    return { responseText: msg, isDiagnosticComplete: false, intent: 'identity' };
+  }
+
   private checkConversationalIntent(textLower: string, rawText: string): ProcessedResponse | null {
     const presencePatterns = [
       'are you there', 'you there', 'can you hear me', 'are you listening',
@@ -3800,10 +4054,13 @@ export class ConversationEngine {
       rawText.includes('नमस्ते') || rawText.includes('नमस्कार') || rawText.includes('राम राम');
 
     if (isPureGreeting) {
+      const farmerName = this.getFarmerName();
       const responseText = this.getLocalizedText({
-        en: 'Hello! Welcome to Kisan Voice. How is your farming going today?',
-        te: 'నమస్కారం! కిసాన్ వాయిస్‌కు స్వాగతం. ఈరోజు మీ వ్యవసాయ పనులు ఎలా సాగుతున్నాయి?',
-        hi: 'नमस्ते! किसान वॉइस में आपका स्वागत है। आज आपकी खेती कैसी चल रही है?'
+        en: farmerName
+          ? `Hello ${farmerName}! Welcome to Kisan Voice. How is your farming going today?`
+          : 'Hello! Welcome to Kisan Voice. What can I help you with today?',
+        te: `నమస్కారం${farmerName ? ` ${farmerName} గారూ` : ''}! కిసాన్ వాయిస్‌కు స్వాగతం. ఈరోజు మీ వ్యవసాయ పనులు ఎలా సాగుతున్నాయి?`,
+        hi: `नमस्ते${farmerName ? ` ${farmerName} जी` : ''}! किसान वॉइस में आपका स्वागत है। आज आपकी खेती कैसी चल रही है?`
       });
       this.addAssistantTurn(responseText);
       return { responseText, isDiagnosticComplete: false, intent: 'greeting' };
@@ -3986,17 +4243,71 @@ function extractCropFromText(textLower: string): string | null {
   return null;
 }
 
+const NON_NAME_WORDS = new Set([
+  'growing', 'planning', 'living', 'from', 'in', 'here', 'planting', 'looking', 'asking',
+  'farming', 'farmer', 'kisan', 'cotton', 'paddy', 'rice', 'chilli', 'chili', 'wheat',
+  'maize', 'corn', 'tomato', 'guntur', 'warangal', 'kurnool', 'krishna', 'hyderabad',
+  'vijayawada', 'indore', 'india', 'village', 'yellow', 'red', 'green', 'white', 'dry',
+  'wet', 'sick', 'worried', 'happy', 'fine', 'good', 'okay', 'ok', 'sorry', 'thank',
+  'thanks', 'crop', 'farm', 'land', 'soil', 'water', 'actually', 'not', 'only', 'having',
+  'getting', 'doing', 'saying', 'working', 'ready', 'offline', 'online', 'problem', 'help',
+  'sir', 'madam', 'hello', 'hi', 'hey', 'namaste', 'fertilizer', 'urea', 'dap', 'seed', 'seeds'
+]);
+
+function inferGrowthStage(crop: string | null, ageDays: number): string {
+  const c = (crop || '').toLowerCase();
+  if (c.includes('cotton')) {
+    if (ageDays < 25) return 'seedling / early vegetative stage';
+    if (ageDays <= 55) return 'vegetative / square formation stage';
+    if (ageDays <= 95) return 'flowering & boll formation stage';
+    return 'boll maturation stage';
+  }
+  if (c.includes('paddy') || c.includes('rice')) {
+    if (ageDays < 30) return 'seedling / transplanting stage';
+    if (ageDays <= 60) return 'active tillering stage';
+    if (ageDays <= 90) return 'panicle initiation & flowering stage';
+    return 'grain filling / ripening stage';
+  }
+  if (ageDays < 25) return 'early vegetative stage';
+  if (ageDays <= 60) return 'active vegetative / flowering stage';
+  return 'fruiting / maturity stage';
+}
+
+function isPlausiblePersonName(candidate: string): boolean {
+  const clean = candidate.replace(/[^a-zA-Z\u0900-\u097F\u0C00-\u0C7F]/g, '').trim();
+  if (clean.length < 2 || clean.length > 24) return false;
+  if (NON_NAME_WORDS.has(clean.toLowerCase())) return false;
+  if (/^[a-z]+ing$/i.test(clean) && clean.length > 5) return false;
+  return true;
+}
+
+function formatNameCase(name: string): string {
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+function extractSingleNameCandidate(rawText: string): string | null {
+  const words = rawText.trim().replace(/[.!?,]/g, '').split(/\s+/).filter(Boolean);
+  if (words.length === 1 && isPlausiblePersonName(words[0])) {
+    return formatNameCase(words[0]);
+  }
+  return null;
+}
+
 function extractFarmerName(rawText: string): string | null {
   const m =
-    rawText.match(/my name is\s+([a-zA-Z\u0900-\u097F\u0C00-\u0C7F]+)/i) ||
-    rawText.match(/i am\s+([A-Z][a-z]+)\b/) ||
+    rawText.match(/my name is(?:\s+actually)?\s+([a-zA-Z\u0900-\u097F\u0C00-\u0C7F]+)/i) ||
+    rawText.match(/change my name to\s+([a-zA-Z\u0900-\u097F\u0C00-\u0C7F]+)/i) ||
+    rawText.match(/\bcall me\s+([a-zA-Z\u0900-\u097F\u0C00-\u0C7F]+)/i) ||
+    rawText.match(/\bthis is\s+([A-Z][a-z]{1,20})\b/) ||
+    rawText.match(/\bi am\s+([A-Za-z]{2,20})\b(?:\s*[.!?,]|$)/) ||
+    rawText.match(/\bi am\s+([A-Z][a-z]{1,20})\b/) ||
+    rawText.match(/mera naam\s+([a-zA-Z]+)/i) ||
     rawText.match(/నా పేరు\s+([^\s.,!?]+)/) ||
     rawText.match(/मेरा नाम\s+([^\s.,!?]+)/);
   if (!m) return null;
   const candidate = m[1].trim();
-  const stopWords = ['growing', 'planning', 'living', 'from', 'in', 'here'];
-  if (stopWords.includes(candidate.toLowerCase())) return null;
-  return candidate.charAt(0).toUpperCase() + candidate.slice(1);
+  if (!isPlausiblePersonName(candidate)) return null;
+  return formatNameCase(candidate);
 }
 
 function extractQuantityWithUnit(
