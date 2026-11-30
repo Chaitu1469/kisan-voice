@@ -446,10 +446,23 @@ export class SpeechRecognitionService {
   }
 
   public setLanguage(language: LanguageCode): void {
+    const prevLang = this.currentLanguage;
     this.currentLanguage = language;
     if (this.recognition) {
       const langInfo = getLanguageInfo(language);
       this.recognition.lang = langInfo.speechCode;
+      if (
+        prevLang !== language &&
+        this.isSessionActive &&
+        !this.isPaused &&
+        this.isListeningState(this.currentState) &&
+        this.isRunning
+      ) {
+        this.pendingResumeAfterEnd = true;
+        try {
+          this.recognition.abort();
+        } catch {}
+      }
     }
   }
 

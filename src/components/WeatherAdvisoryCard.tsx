@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { CloudRain, Sun, Wind, Droplets, AlertCircle } from 'lucide-react';
 import { LanguageCode, WeatherData } from '../types';
 import { weatherService } from '../services/weather/weatherService';
+import { getLocalizedDistrictName } from '../data/regions';
+import { t, TranslationKey } from '../i18n/translations';
 
 interface WeatherAdvisoryCardProps {
   state: string;
@@ -18,6 +20,7 @@ export const WeatherAdvisoryCard: React.FC<WeatherAdvisoryCardProps> = ({
 }) => {
   const [weather, setWeather] = useState<WeatherData | null>(null);
   const [loading, setLoading] = useState(true);
+  const localizedDistrict = getLocalizedDistrictName(state, district, language);
 
   useEffect(() => {
     let isMounted = true;
@@ -55,18 +58,10 @@ export const WeatherAdvisoryCard: React.FC<WeatherAdvisoryCardProps> = ({
         </div>
         <div className="min-w-0">
           <h4 className="text-xs sm:text-sm font-bold text-amber-950">
-            {language === 'te'
-              ? `${district} లైవ్ వాతావరణం అందుబాటులో లేదు`
-              : language === 'hi'
-              ? `${district} का लाइव मौसम उपलब्ध नहीं है`
-              : `Live weather unavailable for ${district}`}
+            {t(language, 'weather.unavailableTitle', { district: localizedDistrict })}
           </h4>
           <p className="text-xs text-amber-900/85">
-            {language === 'te'
-              ? 'ఇంటర్నెట్ పునరుద్ధరించబడిన తర్వాత తాజా వాతావరణ సమాచారం కనిపిస్తుంది.'
-              : language === 'hi'
-              ? 'इंटरनेट जुड़ने पर लाइव मौसम डेटा स्वतः दिखाई देगा।'
-              : 'Weather telemetry requires connectivity. Reconnect to load live forecasts.'}
+            {t(language, 'weather.unavailableDesc')}
           </p>
         </div>
       </div>
@@ -79,6 +74,9 @@ export const WeatherAdvisoryCard: React.FC<WeatherAdvisoryCardProps> = ({
       : language === 'hi'
       ? weather.agriculturalAdvice.hi
       : weather.agriculturalAdvice.en;
+
+  const conditionKey = `weather.condition.${weather.condition}` as TranslationKey;
+  const conditionText = weather.condition ? t(language, conditionKey) : weather.condition;
 
   return (
     <div className="p-4 rounded-2xl bg-[#F8F6EF] border border-[#102F24]/10">
@@ -97,7 +95,7 @@ export const WeatherAdvisoryCard: React.FC<WeatherAdvisoryCardProps> = ({
                 {weather.temperature}°C
               </span>
               <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-[#E5EFE5] text-[#176B45]">
-                {weather.condition}
+                {conditionText === conditionKey ? weather.condition : conditionText}
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#718078] font-medium mt-0.5">
@@ -106,10 +104,10 @@ export const WeatherAdvisoryCard: React.FC<WeatherAdvisoryCardProps> = ({
               </span>
               <span aria-hidden="true">•</span>
               <span className="flex items-center gap-1">
-                <Wind className="w-3.5 h-3.5 text-[#718078]" aria-hidden="true" /> {weather.windSpeed} km/h
+                <Wind className="w-3.5 h-3.5 text-[#718078]" aria-hidden="true" /> {weather.windSpeed} {t(language, 'weather.windUnit')}
               </span>
               <span aria-hidden="true">•</span>
-              <span>{district}</span>
+              <span>{localizedDistrict}</span>
             </div>
           </div>
         </div>
@@ -127,7 +125,7 @@ export const WeatherAdvisoryCard: React.FC<WeatherAdvisoryCardProps> = ({
       <div className="mt-3 pt-2.5 border-t border-[#102F24]/10 flex items-start gap-2 text-xs">
         <AlertCircle className="w-4 h-4 text-[#176B45] shrink-0 mt-0.5" aria-hidden="true" />
         <p className="text-[#202D27] leading-relaxed">
-          <strong className="text-[#102F24]">Field Advisory:</strong> {advisory}
+          <strong className="text-[#102F24]">{t(language, 'weather.fieldAdvisoryLabel')}</strong> {advisory}
         </p>
       </div>
     </div>

@@ -1,3 +1,5 @@
+import { LanguageCode } from '../types';
+
 export interface DistrictInfo {
   name: string;
   nameTe: string;
@@ -109,4 +111,25 @@ export const INDIAN_STATES: StateInfo[] = [
 
 export function getDefaultDistrict(): DistrictInfo {
   return INDIAN_STATES[0].districts[0]; // Guntur, Andhra Pradesh
+}
+
+export function getLocalizedStateName(stateName: string, language: LanguageCode): string {
+  const st = INDIAN_STATES.find((s) => s.name === stateName);
+  if (!st) return stateName;
+  if (language === 'te') return st.nameTe;
+  if (language === 'hi') return st.nameHi;
+  return st.name;
+}
+
+export function getLocalizedDistrictName(
+  stateName: string,
+  districtName: string,
+  language: LanguageCode
+): string {
+  const st = INDIAN_STATES.find((s) => s.name === stateName);
+  const d = st?.districts.find((dist) => dist.name === districtName);
+  if (!d) return districtName;
+  if (language === 'te') return d.nameTe;
+  if (language === 'hi') return d.nameHi;
+  return d.name;
 }

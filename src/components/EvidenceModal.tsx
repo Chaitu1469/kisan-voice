@@ -11,6 +11,8 @@ import {
   Building2
 } from 'lucide-react';
 import { AgriculturalRecord, LanguageCode } from '../types';
+import { t, translateCategory, translateCropName } from '../i18n/translations';
+import { getLocalizedStateName } from '../data/regions';
 
 interface EvidenceModalProps {
   record: AgriculturalRecord | null;
@@ -65,7 +67,7 @@ export const EvidenceModal: React.FC<EvidenceModalProps> = ({
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/55 backdrop-blur-xs animate-fade-in"
       role="dialog"
       aria-modal="true"
-      aria-label="Verified Agricultural Advisory"
+      aria-label={t(language, 'evidenceModal.badge')}
     >
       <div className="bg-white rounded-3xl shadow-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto border border-[#102F24]/15">
         <div className="sticky top-0 bg-[#102F24] text-white p-4 px-5 sm:px-6 flex items-center justify-between">
@@ -75,7 +77,7 @@ export const EvidenceModal: React.FC<EvidenceModalProps> = ({
             </span>
             <div>
               <span className="text-[11px] font-bold uppercase tracking-wider text-[#D9AD55]">
-                Verified Agricultural Advisory
+                {t(language, 'evidenceModal.badge')}
               </span>
               <h2 className="text-base sm:text-lg font-extrabold text-white leading-tight">
                 {problemTitle}
@@ -86,7 +88,7 @@ export const EvidenceModal: React.FC<EvidenceModalProps> = ({
             type="button"
             onClick={onClose}
             className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-[#E5EFE5] hover:bg-white/10 transition"
-            aria-label="Close Advisory Modal"
+            aria-label={t(language, 'evidenceModal.closeAria')}
           >
             <X className="w-5 h-5" aria-hidden="true" />
           </button>
@@ -97,46 +99,50 @@ export const EvidenceModal: React.FC<EvidenceModalProps> = ({
           {/* Crop & Region Meta Card */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 p-3.5 rounded-2xl bg-[#E5EFE5]/70 border border-[#176B45]/20 text-xs">
             <div>
-              <span className="text-[#718078] block">Crop:</span>
-              <span className="font-bold text-[#102F24]">{record.crop}</span>
+              <span className="text-[#718078] block">{t(language, 'evidenceModal.crop')}</span>
+              <span className="font-bold text-[#102F24]">{translateCropName(record.crop, language)}</span>
             </div>
             <div>
-              <span className="text-[#718078] block">Category:</span>
-              <span className="font-bold capitalize text-[#102F24]">{record.category}</span>
+              <span className="text-[#718078] block">{t(language, 'evidenceModal.category')}</span>
+              <span className="font-bold capitalize text-[#102F24]">
+                {translateCategory(record.category, language)}
+              </span>
             </div>
             <div>
-              <span className="text-[#718078] block">Applicable States:</span>
-              <span className="font-bold text-[#102F24] truncate block">{record.state}</span>
+              <span className="text-[#718078] block">{t(language, 'evidenceModal.states')}</span>
+              <span className="font-bold text-[#102F24] truncate block">
+                {getLocalizedStateName(record.state, language)}
+              </span>
             </div>
             <div>
-              <span className="text-[#718078] block">Status:</span>
+              <span className="text-[#718078] block">{t(language, 'evidenceModal.status')}</span>
               <span className="font-bold text-[#176B45] flex items-center gap-1">
-                <CheckCircle2 className="w-3 h-3" /> Verified
+                <CheckCircle2 className="w-3 h-3" aria-hidden="true" /> {t(language, 'evidenceModal.verified')}
               </span>
             </div>
           </div>
 
           {/* Core Diagnostic Explanation */}
           <div>
-            <h3 className="font-bold text-emerald-950 mb-1.5 flex items-center gap-1.5">
-              <BookOpen className="w-4 h-4 text-emerald-700" />
-              Verified Agricultural Guidance
+            <h3 className="font-bold text-[#102F24] mb-1.5 flex items-center gap-1.5">
+              <BookOpen className="w-4 h-4 text-[#176B45]" aria-hidden="true" />
+              {t(language, 'evidenceModal.secGuidance')}
             </h3>
-            <p className="text-stone-700 leading-relaxed bg-stone-50 p-3.5 rounded-xl border border-stone-200/70">
+            <p className="text-[#202D27] leading-relaxed bg-[#F8F6EF] p-3.5 rounded-xl border border-[#102F24]/10">
               {guidanceText}
             </p>
           </div>
 
           {/* Diagnostic Checks Performed */}
           <div>
-            <h3 className="font-bold text-emerald-950 mb-1.5 flex items-center gap-1.5">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-              Diagnostic Confirmation Checks
+            <h3 className="font-bold text-[#102F24] mb-1.5 flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4 text-[#176B45]" aria-hidden="true" />
+              {t(language, 'evidenceModal.secChecks')}
             </h3>
             <ul className="space-y-1.5 pl-1">
               {checksList.map((check, idx) => (
-                <li key={idx} className="flex items-start gap-2 text-stone-700">
-                  <span className="h-5 w-5 rounded-full bg-emerald-100 text-emerald-800 font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">
+                <li key={idx} className="flex items-start gap-2 text-[#202D27]">
+                  <span className="h-5 w-5 rounded-full bg-[#E5EFE5] text-[#102F24] font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">
                     {idx + 1}
                   </span>
                   <span>{check}</span>
@@ -147,14 +153,14 @@ export const EvidenceModal: React.FC<EvidenceModalProps> = ({
 
           {/* Key Symptoms */}
           <div>
-            <h3 className="font-bold text-emerald-950 mb-1.5 flex items-center gap-1.5">
-              <AlertTriangle className="w-4 h-4 text-amber-600" />
-              Characteristic Symptoms
+            <h3 className="font-bold text-[#102F24] mb-1.5 flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 text-[#D9AD55]" aria-hidden="true" />
+              {t(language, 'evidenceModal.secSymptoms')}
             </h3>
-            <ul className="space-y-1 text-stone-700 pl-1">
+            <ul className="space-y-1 text-[#202D27] pl-1">
               {symptomsList.map((symptom, idx) => (
                 <li key={idx} className="flex items-start gap-2">
-                  <span className="text-emerald-600 font-bold">•</span>
+                  <span className="text-[#176B45] font-bold">•</span>
                   <span>{symptom}</span>
                 </li>
               ))}
@@ -162,15 +168,15 @@ export const EvidenceModal: React.FC<EvidenceModalProps> = ({
           </div>
 
           {/* Recommended Practical Steps & Precautions */}
-          <div className="bg-emerald-900/5 p-4 rounded-xl border border-emerald-900/10">
-            <h3 className="font-bold text-emerald-950 mb-2 flex items-center gap-1.5">
-              <ShieldCheck className="w-4 h-4 text-emerald-800" />
-              Actionable Precautions & Safe Management
+          <div className="bg-[#E5EFE5]/60 p-4 rounded-2xl border border-[#176B45]/15">
+            <h3 className="font-bold text-[#102F24] mb-2 flex items-center gap-1.5">
+              <ShieldCheck className="w-4 h-4 text-[#176B45]" aria-hidden="true" />
+              {t(language, 'evidenceModal.secPrecautions')}
             </h3>
             <ul className="space-y-2">
               {precautionsList.map((step, idx) => (
-                <li key={idx} className="flex items-start gap-2 text-stone-800 font-medium">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                <li key={idx} className="flex items-start gap-2 text-[#202D27] font-medium">
+                  <CheckCircle2 className="w-4 h-4 text-[#176B45] shrink-0 mt-0.5" aria-hidden="true" />
                   <span>{step}</span>
                 </li>
               ))}
@@ -178,46 +184,50 @@ export const EvidenceModal: React.FC<EvidenceModalProps> = ({
           </div>
 
           {/* Trust & Source Verification Metadata */}
-          <div className="border-t border-stone-200 pt-3 flex flex-wrap items-center justify-between gap-3 text-xs text-stone-500">
+          <div className="border-t border-[#102F24]/10 pt-3 flex flex-wrap items-center justify-between gap-3 text-xs text-[#718078]">
             <div className="flex items-center gap-1.5">
-              <Building2 className="w-3.5 h-3.5 text-stone-400" />
-              <span>Source: <strong className="text-stone-700">{record.sourceOrg}</strong></span>
+              <Building2 className="w-3.5 h-3.5 text-[#718078]" aria-hidden="true" />
+              <span>
+                {t(language, 'evidenceModal.source')} <strong className="text-[#202D27]">{record.sourceOrg}</strong>
+              </span>
             </div>
             <div className="flex items-center gap-1.5">
-              <Calendar className="w-3.5 h-3.5 text-stone-400" />
-              <span>Verified: <strong className="text-stone-700">{record.lastVerifiedDate}</strong></span>
+              <Calendar className="w-3.5 h-3.5 text-[#718078]" aria-hidden="true" />
+              <span>
+                {t(language, 'evidenceModal.verifiedDate')} <strong className="text-[#202D27]">{record.lastVerifiedDate}</strong>
+              </span>
             </div>
             {record.sourceUrl && (
               <a
                 href={record.sourceUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="flex items-center gap-1 text-emerald-700 hover:underline font-semibold"
+                className="flex items-center gap-1 text-[#176B45] hover:underline font-semibold"
               >
-                <span>View Advisory</span>
-                <ExternalLink className="w-3 h-3" />
+                <span>{t(language, 'evidenceModal.viewAdvisory')}</span>
+                <ExternalLink className="w-3 h-3" aria-hidden="true" />
               </a>
             )}
           </div>
 
           {/* KVK Helpline Referral Notice */}
-          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-3">
+          <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
-              <PhoneCall className="w-5 h-5 text-amber-800 shrink-0" />
+              <PhoneCall className="w-5 h-5 text-amber-800 shrink-0" aria-hidden="true" />
               <div>
                 <span className="font-bold text-amber-950 block text-xs">
-                  Government Kisan Call Centre (Toll-Free)
+                  {t(language, 'evidenceModal.helplineTitle')}
                 </span>
                 <span className="text-amber-900 text-xs">
-                  Dial <strong>1800-180-1551</strong> for free consultation with local agricultural scientists.
+                  {t(language, 'evidenceModal.helplineDesc')}
                 </span>
               </div>
             </div>
             <a
               href="tel:18001801551"
-              className="px-3 py-1.5 bg-amber-800 hover:bg-amber-900 text-white rounded-lg font-bold text-xs shrink-0"
+              className="px-3 py-1.5 bg-amber-800 hover:bg-amber-900 text-white rounded-xl font-bold text-xs shrink-0"
             >
-              Call 1800-180-1551
+              {t(language, 'evidenceModal.callBtn')}
             </a>
           </div>
         </div>

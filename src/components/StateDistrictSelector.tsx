@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { X, MapPin, Check, Search } from 'lucide-react';
-import { INDIAN_STATES, StateInfo, DistrictInfo } from '../data/regions';
+import { INDIAN_STATES, StateInfo } from '../data/regions';
 import { LanguageCode } from '../types';
+import { t, translateCropName } from '../i18n/translations';
 
 interface StateDistrictSelectorProps {
   currentLanguage: LanguageCode;
@@ -23,10 +24,11 @@ export const StateDistrictSelector: React.FC<StateDistrictSelectorProps> = ({
   );
   const [searchQuery, setSearchQuery] = useState('');
 
-  const filteredDistricts = activeState.districts.filter((d) =>
-    d.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    d.nameTe.includes(searchQuery) ||
-    d.nameHi.includes(searchQuery)
+  const filteredDistricts = activeState.districts.filter(
+    (d) =>
+      d.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      d.nameTe.includes(searchQuery) ||
+      d.nameHi.includes(searchQuery)
   );
 
   return (
@@ -34,7 +36,7 @@ export const StateDistrictSelector: React.FC<StateDistrictSelectorProps> = ({
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/55 backdrop-blur-xs animate-fade-in"
       role="dialog"
       aria-modal="true"
-      aria-label="Select Farming Region"
+      aria-label={t(currentLanguage, 'regionModal.title')}
     >
       <div className="bg-white rounded-3xl shadow-2xl max-w-xl w-full max-h-[88vh] flex flex-col border border-[#102F24]/15 overflow-hidden">
         <div className="bg-[#102F24] text-white p-4 px-5 sm:px-6 flex items-center justify-between">
@@ -44,10 +46,10 @@ export const StateDistrictSelector: React.FC<StateDistrictSelectorProps> = ({
             </span>
             <div>
               <h2 className="text-base sm:text-lg font-extrabold text-white">
-                Select Farming Region
+                {t(currentLanguage, 'regionModal.title')}
               </h2>
               <p className="text-xs text-[#E5EFE5]/80">
-                Tailors agricultural advisories, pest warnings &amp; local weather
+                {t(currentLanguage, 'regionModal.subtitle')}
               </p>
             </div>
           </div>
@@ -55,7 +57,7 @@ export const StateDistrictSelector: React.FC<StateDistrictSelectorProps> = ({
             type="button"
             onClick={onClose}
             className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-[#E5EFE5] hover:bg-white/10 transition"
-            aria-label="Close Region Selector"
+            aria-label={t(currentLanguage, 'regionModal.closeAria')}
           >
             <X className="w-5 h-5" aria-hidden="true" />
           </button>
@@ -96,7 +98,7 @@ export const StateDistrictSelector: React.FC<StateDistrictSelectorProps> = ({
             <Search className="w-4 h-4 absolute left-3 top-3 text-[#718078]" aria-hidden="true" />
             <input
               type="text"
-              placeholder="Search district..."
+              placeholder={t(currentLanguage, 'regionModal.searchPlaceholder')}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full min-h-[42px] pl-9 pr-4 py-2 text-xs sm:text-sm rounded-xl bg-[#F8F6EF] border border-[#102F24]/15 focus:bg-white focus:border-[#176B45] outline-none transition"
@@ -105,41 +107,51 @@ export const StateDistrictSelector: React.FC<StateDistrictSelectorProps> = ({
         </div>
 
         <div className="p-4 sm:p-6 overflow-y-auto flex-1 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          {filteredDistricts.map((district) => {
-            const isChosen =
-              activeState.name === selectedState && district.name === selectedDistrict;
+          {filteredDistricts.length > 0 ? (
+            filteredDistricts.map((district) => {
+              const isChosen =
+                activeState.name === selectedState && district.name === selectedDistrict;
 
-            const districtLabel =
-              currentLanguage === 'te'
-                ? district.nameTe
-                : currentLanguage === 'hi'
-                ? district.nameHi
-                : district.name;
+              const districtLabel =
+                currentLanguage === 'te'
+                  ? district.nameTe
+                  : currentLanguage === 'hi'
+                  ? district.nameHi
+                  : district.name;
 
-            return (
-              <button
-                type="button"
-                key={district.name}
-                onClick={() => {
-                  onSelect(activeState.name, district.name);
-                  onClose();
-                }}
-                className={`min-h-[56px] p-3 rounded-xl border text-left transition flex items-center justify-between ${
-                  isChosen
-                    ? 'border-[#176B45] bg-[#E5EFE5]/80 text-[#102F24] font-bold'
-                    : 'border-[#102F24]/12 hover:border-[#176B45]/40 hover:bg-[#F8F6EF] text-[#202D27]'
-                }`}
-              >
-                <div className="min-w-0">
-                  <div className="text-sm font-semibold">{districtLabel}</div>
-                  <div className="text-[11px] text-[#718078] truncate max-w-[180px]">
-                    Crops: {district.majorCrops.join(', ')}
+              const localizedCrops = district.majorCrops
+                .map((c) => translateCropName(c, currentLanguage))
+                .join(', ');
+
+              return (
+                <button
+                  type="button"
+                  key={district.name}
+                  onClick={() => {
+                    onSelect(activeState.name, district.name);
+                    onClose();
+                  }}
+                  className={`min-h-[56px] p-3 rounded-xl border text-left transition flex items-center justify-between ${
+                    isChosen
+                      ? 'border-[#176B45] bg-[#E5EFE5]/80 text-[#102F24] font-bold'
+                      : 'border-[#102F24]/12 hover:border-[#176B45]/40 hover:bg-[#F8F6EF] text-[#202D27]'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold">{districtLabel}</div>
+                    <div className="text-[11px] text-[#718078] truncate max-w-[180px]">
+                      {t(currentLanguage, 'regionModal.cropsPrefix')} {localizedCrops}
+                    </div>
                   </div>
-                </div>
-                {isChosen && <Check className="w-4 h-4 text-[#176B45] shrink-0" aria-hidden="true" />}
-              </button>
-            );
-          })}
+                  {isChosen && <Check className="w-4 h-4 text-[#176B45] shrink-0" aria-hidden="true" />}
+                </button>
+              );
+            })
+          ) : (
+            <div className="col-span-full py-6 text-center text-xs text-[#718078]">
+              {t(currentLanguage, 'regionModal.noResults')}
+            </div>
+          )}
         </div>
       </div>
     </div>

@@ -1,12 +1,14 @@
 import React from 'react';
 import { Mic, MicOff, Volume2, AlertCircle } from 'lucide-react';
-import { MasterConversationState, SpeechEngineId } from '../types';
+import { LanguageCode, MasterConversationState, SpeechEngineId } from '../types';
+import { t } from '../i18n/translations';
 
 interface LiveVisualizerProps {
   audioLevel: number; // 0 to 100 from real Web Audio API AnalyserNode
   audioBands?: number[]; // 24 real frequency bins from AnalyserNode
   masterState?: MasterConversationState;
   activeSpeechEngine?: SpeechEngineId;
+  currentLanguage?: LanguageCode;
   isListening: boolean;
   isSpeaking: boolean;
   speechDetected: boolean;
@@ -21,6 +23,7 @@ export const LiveVisualizer: React.FC<LiveVisualizerProps> = ({
   audioBands,
   masterState = 'IDLE',
   activeSpeechEngine = 'browser_web_speech',
+  currentLanguage = 'en',
   isListening,
   isSpeaking,
   speechDetected,
@@ -50,44 +53,44 @@ export const LiveVisualizer: React.FC<LiveVisualizerProps> = ({
 
   const getVisualStatusText = () => {
     if (permissionError && /permission|denied|notallowed/i.test(permissionError)) {
-      return 'Something went wrong. Let\'s try again.';
+      return t(currentLanguage, 'viz.error');
     }
     if (masterState === 'ERROR' || (!voiceInputAvailable && activeSpeechEngine !== 'offline_whisper')) {
-      return 'Something went wrong. Let\'s try again.';
+      return t(currentLanguage, 'viz.error');
     }
     if (masterState === 'OFFLINE') {
       return activeSpeechEngine === 'offline_whisper'
-        ? 'Offline voice assistant is active.'
-        : 'Something went wrong. Let\'s try again.';
+        ? t(currentLanguage, 'viz.offline')
+        : t(currentLanguage, 'viz.error');
     }
     if (masterState === 'FINALIZING_TRANSCRIPT' || speechDetected) {
-      return 'Understanding your words...';
+      return t(currentLanguage, 'viz.transcribing');
     }
     if (masterState === 'PROCESSING' || masterState === 'UNDERSTANDING' || masterState === 'EXECUTING') {
-      return 'Finding the right farming guidance...';
+      return t(currentLanguage, 'viz.thinking');
     }
     if (isSpeaking) {
-      return 'Kisan Voice is speaking...';
+      return t(currentLanguage, 'viz.speaking');
     }
     if (isMuted) {
-      return 'Tap to talk to your farming assistant.';
+      return t(currentLanguage, 'viz.ready');
     }
     if (isListening || masterState === 'INITIALIZING_AUDIO' || masterState === 'AUDIO_INITIALIZATION') {
       return activeSpeechEngine === 'offline_whisper'
-        ? 'Offline voice assistant is active.'
-        : 'I\'m listening...';
+        ? t(currentLanguage, 'viz.offline')
+        : t(currentLanguage, 'viz.listening');
     }
-    return 'Tap to talk to your farming assistant.';
+    return t(currentLanguage, 'viz.ready');
   };
 
   const engineBadgeLabel =
     activeSpeechEngine === 'offline_whisper'
-      ? 'Offline Local Whisper'
+      ? t(currentLanguage, 'viz.engineOfflineWhisper')
       : activeSpeechEngine === 'online_server_stt'
-      ? 'Server Audio STT'
+      ? t(currentLanguage, 'viz.engineServerStt')
       : activeSpeechEngine === 'text_only'
-      ? 'Text Input Mode'
-      : 'Online Browser Speech';
+      ? t(currentLanguage, 'viz.engineTextOnly')
+      : t(currentLanguage, 'viz.engineBrowserSpeech');
 
   const statusText = getVisualStatusText();
   const isErrorState =
@@ -123,7 +126,13 @@ export const LiveVisualizer: React.FC<LiveVisualizerProps> = ({
             type="button"
             onClick={onToggleMic}
             disabled={!onToggleMic}
-            aria-label={isMuted ? 'Resume listening' : isListening ? 'Stop listening' : 'Start listening'}
+            aria-label={
+              isMuted
+                ? t(currentLanguage, 'voice.resumeListening')
+                : isListening
+                ? t(currentLanguage, 'voice.stopListening')
+                : t(currentLanguage, 'voice.startVoice')
+            }
             className={`relative h-16 w-16 sm:h-[68px] sm:w-[68px] rounded-full flex items-center justify-center transition shadow-md border-2 ${
               isMuted
                 ? 'bg-[#E5EFE5] text-[#102F24] border-[#176B45]/35 hover:bg-[#d7e7d7]'
@@ -154,7 +163,7 @@ export const LiveVisualizer: React.FC<LiveVisualizerProps> = ({
         <div
           className="flex items-center justify-center gap-1 h-11 sm:h-12 w-full sm:w-auto sm:flex-1 shrink-0 max-w-xs px-3 rounded-2xl bg-[#102F24] border border-[#D9AD55]/25 shadow-inner"
           role="img"
-          aria-label={`Audio visualizer: ${statusText}`}
+          aria-label={t(currentLanguage, 'viz.aria', { status: statusText })}
         >
           {bars.map((height, i) => (
             <div

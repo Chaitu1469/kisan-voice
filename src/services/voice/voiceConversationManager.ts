@@ -218,7 +218,11 @@ export class VoiceConversationManager {
   }
 
   public setLanguage(lang: LanguageCode): void {
+    const changed = this.currentLanguage !== lang;
     this.currentLanguage = lang;
+    if (changed && this.speechSynthesis.isSpeaking()) {
+      this.speechSynthesis.cancel();
+    }
     this.speechRecognition.setLanguage(lang);
     this.onlineAudioEngine.setLanguage(lang);
     this.offlineWhisperEngine.setLanguage(lang);

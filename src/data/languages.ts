@@ -199,10 +199,17 @@ export const LANGUAGE_REGISTRY: Record<LanguageCode, LanguageInfo> = {
   }
 };
 
-export const SUPPORTED_LANGUAGES = Object.values(LANGUAGE_REGISTRY);
+export const SUPPORTED_LANGUAGES: LanguageInfo[] = [
+  LANGUAGE_REGISTRY.en,
+  LANGUAGE_REGISTRY.te,
+  LANGUAGE_REGISTRY.hi
+];
 
 export function getLanguageInfo(code: LanguageCode): LanguageInfo {
-  return LANGUAGE_REGISTRY[code] || LANGUAGE_REGISTRY.en;
+  if (code === 'te' || code === 'hi' || code === 'en') {
+    return LANGUAGE_REGISTRY[code];
+  }
+  return LANGUAGE_REGISTRY.en;
 }
 
 export function isLanguageTested(code: LanguageCode): boolean {
