@@ -271,6 +271,22 @@ async function runTests() {
   idEngine.resetContext();
   assert(idEngine.getFarmerName() === null, 'Session reset isolates farmer identity cleanly');
 
+  // Duration-only answer during crop clarification must NOT prematurely diagnose Mg deficiency
+  idEngine.processFarmerTurn('My name is Ramesh.');
+  idEngine.processFarmerTurn('The cotton leaves are turning yellow.');
+  const durRes = idEngine.processFarmerTurn('About five days ago.');
+  assert(
+    !durRes.isDiagnosticComplete &&
+      idEngine.getContext().symptomDuration?.includes('five days') &&
+      durRes.responseText.toLowerCase().includes('lower leaves'),
+    `Duration turn ("About five days ago.") preserved clarification without premature diagnosis ("${durRes.responseText}")`
+  );
+  const upperRes = idEngine.processFarmerTurn('The upper new leaves only.');
+  assert(
+    upperRes.isDiagnosticComplete && !upperRes.responseText.includes('Magnesium Deficiency'),
+    `Upper leaves clarification avoids false Mg deficiency diagnosis ("${upperRes.responseText}")`
+  );
+
   console.log('\n===============================================================');
   console.log(`📊 AUDIT SUITE RESULT: ${passed} passed, ${failed} failed`);
   console.log('===============================================================');

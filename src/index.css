@@ -3,20 +3,45 @@
 @tailwind utilities;
 
 :root {
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, 'Open Sans', 'Helvetica Neue', sans-serif;
+  --kv-forest: #123C2D;
+  --kv-primary: #176B45;
+  --kv-leaf: #38A169;
+  --kv-sage: #E8F1E8;
+  --kv-ivory: #FAF9F4;
+  --kv-white: #FFFFFF;
+  --kv-charcoal: #25332D;
+  --kv-muted: #6B776F;
+  --kv-gold: #E6B85C;
+  --kv-error: #C74747;
+  font-family: 'Inter', 'Noto Sans', 'Noto Sans Telugu', 'Noto Sans Devanagari', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   color-scheme: light;
 }
 
+html,
 body {
   margin: 0;
   padding: 0;
-  background-color: #f7faf5;
-  color: #0d2818;
+  background-color: var(--kv-ivory);
+  color: var(--kv-charcoal);
+  line-height: 1.55;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  overflow-x: hidden;
 }
 
-/* Hide scrollbar for clean horizontal state lists */
+/* Lightweight SVG agricultural contour / leaf-vein subtle backdrop texture */
+.kv-bg-pattern {
+  background-color: var(--kv-ivory);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='96' viewBox='0 0 96 96'%3E%3Cg fill='none' stroke='%23123C2D' stroke-opacity='0.035' stroke-width='1'%3E%3Cpath d='M0 48c24-12 48 12 72 0s24-12 24 0'/%3E%3Cpath d='M0 84c24-10 48 10 72 0s24-10 24 0'/%3E%3Cpath d='M22 24c4-6 10-8 14-6-1 5-4 10-10 11-2 0-4-2-4-5z'/%3E%3C/g%3E%3C/svg%3E");
+}
+
+/* Accessible visible focus states for keyboard navigation */
+:focus-visible {
+  outline: 2px solid var(--kv-primary);
+  outline-offset: 2px;
+}
+
+/* Hide scrollbar for clean horizontal scroll strips */
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
@@ -26,10 +51,27 @@ body {
 }
 
 @keyframes fadeIn {
-  from { opacity: 0; transform: scale(0.98); }
-  to { opacity: 1; transform: scale(1); }
+  from {
+    opacity: 0;
+    transform: scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 
 .animate-fade-in {
-  animation: fadeIn 0.15s ease-out forwards;
+  animation: fadeIn 0.16s ease-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
 }

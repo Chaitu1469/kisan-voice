@@ -7,6 +7,17 @@ export default {
   theme: {
     extend: {
       colors: {
+        kv: {
+          forest: '#123C2D',
+          primary: '#176B45',
+          leaf: '#38A169',
+          sage: '#E8F1E8',
+          ivory: '#FAF9F4',
+          charcoal: '#25332D',
+          muted: '#6B776F',
+          gold: '#E6B85C',
+          error: '#C74747'
+        },
         agri: {
           50: '#f0fdf4',
           100: '#dcfce7',

@@ -295,7 +295,7 @@ async function main() {
     assert.equal(engineOfflineRes.usesOfflineWhisper, true, `App automatically switched to Offline Local Whisper in Airplane Mode! Got: ${engineOfflineRes.uiSnippet}`);
 
     // Wait while Chrome captures `--use-file-for-fake-audio-capture=en_cotton.wav` -> VAD -> Worker Whisper transcribes!
-    const getFarmerTextsJs = `Array.from(document.querySelectorAll('p')).filter(p => p.closest('.bg-emerald-800') && !p.textContent.includes('Welcome to Kisan Voice')).map(p => p.textContent.trim()).filter(Boolean)`;
+    const getFarmerTextsJs = `Array.from(document.querySelectorAll('[data-speaker="farmer"] p')).map(p => p.textContent.trim()).filter(Boolean)`;
     const initialFarmerCount = await client.evalAsync(`(${getFarmerTextsJs}).length`);
     let offlineTranscriptFound = false;
     let firstCapturedFarmerTurn = '';

@@ -4,17 +4,17 @@ import {
   WifiOff,
   Globe,
   MapPin,
-  Database,
   Settings,
   RefreshCw,
   AlertCircle,
-  Tractor,
   CheckCircle2,
   CloudUpload,
-  AlertTriangle
+  AlertTriangle,
+  User
 } from 'lucide-react';
 import { ConnectivityState, LanguageCode, SyncStateSummary } from '../types';
 import { getLanguageInfo } from '../data/languages';
+import { BrandLogo } from './BrandLogo';
 
 interface HeaderProps {
   connectivity: ConnectivityState;
@@ -22,64 +22,63 @@ interface HeaderProps {
   currentLanguage: LanguageCode;
   selectedState: string;
   selectedDistrict: string;
+  farmerName?: string | null;
   onOpenLanguageModal: () => void;
   onOpenLocationModal: () => void;
-  onOpenPacksModal: () => void;
   onOpenSettingsModal: () => void;
-  onOpenFarmDashboardModal: () => void;
   onToggleSimulatedOffline: () => void;
   onTriggerSync: () => void;
+  onGoHome?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
   connectivity,
   syncState,
   currentLanguage,
-  selectedState: _selectedState,
   selectedDistrict,
+  farmerName,
   onOpenLanguageModal,
   onOpenLocationModal,
-  onOpenPacksModal,
   onOpenSettingsModal,
-  onOpenFarmDashboardModal,
   onToggleSimulatedOffline,
-  onTriggerSync
+  onTriggerSync,
+  onGoHome
 }) => {
   const langInfo = getLanguageInfo(currentLanguage);
 
   const getConnectivityBadge = () => {
     if (connectivity.isChecking) {
       return {
-        bg: 'bg-blue-100 text-blue-900 border-blue-300',
-        icon: <RefreshCw className="w-3 h-3 animate-spin text-blue-700" />,
-        text: 'Checking...'
+        bg: 'bg-[#E8F1E8] text-[#123C2D] border-[#176B45]/25',
+        icon: <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#176B45]" aria-hidden="true" />,
+        text: 'Checking'
       };
     }
 
     switch (connectivity.status) {
       case 'online':
         return {
-          bg: 'bg-emerald-100 text-emerald-900 border-emerald-300',
-          icon: <Wifi className="w-3 h-3 text-emerald-700" />,
+          bg: 'bg-[#E8F1E8] text-[#123C2D] border-[#38A169]/40',
+          icon: <Wifi className="w-3.5 h-3.5 text-[#176B45]" aria-hidden="true" />,
           text: 'Online'
         };
       case 'server_unavailable':
         return {
-          bg: 'bg-teal-100 text-teal-900 border-teal-300',
-          icon: <Wifi className="w-3 h-3 text-teal-700" />,
-          text: 'Online (Local DB)'
+          bg: 'bg-amber-50 text-amber-950 border-amber-300',
+          icon: <Wifi className="w-3.5 h-3.5 text-amber-700" aria-hidden="true" />,
+          text: 'Local Mode'
         };
       case 'limited':
         return {
-          bg: 'bg-amber-100 text-amber-900 border-amber-300',
-          icon: <AlertCircle className="w-3 h-3 text-amber-700" />,
+          bg: 'bg-amber-50 text-amber-950 border-amber-300',
+          icon: <AlertCircle className="w-3.5 h-3.5 text-amber-700" aria-hidden="true" />,
           text: 'Limited'
         };
       case 'offline':
       default:
         return {
-          bg: 'bg-amber-100 text-amber-900 border-amber-300',
-          icon: <WifiOff className="w-3 h-3 text-amber-700" />,
+          bg: 'bg-amber-100 text-amber-950 border-amber-300',
+          icon: <WifiOff className="w-3.5 h-3.5 text-[#C74747]" aria-hidden="true" />,
           text: 'Offline'
         };
     }
@@ -89,39 +88,29 @@ export const Header: React.FC<HeaderProps> = ({
     switch (syncState.globalStatus) {
       case 'conflict_requires_attention':
         return {
-          bg: 'bg-red-100 text-red-900 border-red-300',
-          icon: <AlertTriangle className="w-3 h-3 text-red-700" />,
+          bg: 'bg-red-50 text-[#C74747] border-[#C74747]/30',
+          icon: <AlertTriangle className="w-3.5 h-3.5 text-[#C74747]" aria-hidden="true" />,
           text: `Conflict (${syncState.conflictCount})`
         };
       case 'synchronizing':
         return {
-          bg: 'bg-blue-100 text-blue-900 border-blue-300',
-          icon: <RefreshCw className="w-3 h-3 animate-spin text-blue-700" />,
-          text: 'Synchronizing...'
+          bg: 'bg-[#E8F1E8] text-[#123C2D] border-[#176B45]/25',
+          icon: <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#176B45]" aria-hidden="true" />,
+          text: 'Syncing'
         };
       case 'sync_failed':
-        return {
-          bg: 'bg-rose-100 text-rose-900 border-rose-300',
-          icon: <AlertCircle className="w-3 h-3 text-rose-700" />,
-          text: `Sync Failed (${syncState.failedCount})`
-        };
       case 'saved_on_device':
-        return {
-          bg: 'bg-amber-50 text-amber-900 border-amber-300',
-          icon: <CloudUpload className="w-3 h-3 text-amber-700" />,
-          text: `Saved Locally (${syncState.pendingCount})`
-        };
       case 'pending_sync':
         return {
-          bg: 'bg-amber-100 text-amber-900 border-amber-300',
-          icon: <CloudUpload className="w-3 h-3 text-amber-700" />,
-          text: `Pending (${syncState.pendingCount})`
+          bg: 'bg-amber-50 text-amber-950 border-amber-300',
+          icon: <CloudUpload className="w-3.5 h-3.5 text-amber-700" aria-hidden="true" />,
+          text: `Pending (${syncState.pendingCount || syncState.failedCount})`
         };
       case 'synchronized':
         return {
-          bg: 'bg-emerald-50 text-emerald-900 border-emerald-300',
-          icon: <CheckCircle2 className="w-3 h-3 text-emerald-700" />,
-          text: 'Synchronized'
+          bg: 'bg-[#E8F1E8] text-[#123C2D] border-[#38A169]/30',
+          icon: <CheckCircle2 className="w-3.5 h-3.5 text-[#176B45]" aria-hidden="true" />,
+          text: 'Synced'
         };
       default:
         return null;
@@ -132,112 +121,106 @@ export const Header: React.FC<HeaderProps> = ({
   const syncBadge = getSyncBadge();
 
   return (
-    <header className="sticky top-0 z-30 bg-[#f7faf5]/95 backdrop-blur-md border-b border-emerald-900/10 px-3 sm:px-4 py-2 transition-all">
-      <div className="max-w-6xl mx-auto flex items-center justify-between gap-2">
-        {/* Brand Logo & Name */}
-        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 shrink">
-          <div className="h-9 w-9 sm:h-10 sm:w-10 rounded-xl bg-gradient-to-br from-emerald-600 to-emerald-900 flex items-center justify-center shadow-md shadow-emerald-900/20 text-white font-bold text-base sm:text-lg shrink-0">
-            🌾
-          </div>
+    <header className="sticky top-0 z-30 bg-[#FAF9F4]/95 backdrop-blur-sm border-b border-[#123C2D]/10 px-3 sm:px-5 py-2.5">
+      <div className="max-w-7xl mx-auto flex items-center justify-between gap-2">
+        {/* Brand Identity */}
+        <button
+          type="button"
+          onClick={onGoHome}
+          className="flex items-center gap-2.5 min-w-0 text-left rounded-xl focus-visible:outline-2"
+          aria-label="Kisan Voice Home"
+        >
+          <BrandLogo size="md" />
           <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <h1 className="text-base sm:text-lg font-black tracking-tight text-emerald-950 font-serif leading-none truncate">
+            <div className="flex items-center gap-2">
+              <span className="text-base sm:text-lg font-extrabold tracking-tight text-[#123C2D] leading-none truncate">
                 Kisan Voice
-              </h1>
-              <span className="hidden sm:inline-block text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+              </span>
+              <span className="hidden xl:inline-block text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#E8F1E8] text-[#176B45] border border-[#176B45]/15">
                 Offline-First
               </span>
             </div>
-            <p className="text-[10px] sm:text-[11px] text-emerald-800/80 font-medium truncate">
+            <p className="hidden sm:block text-[11px] text-[#6B776F] font-medium truncate mt-0.5">
               {currentLanguage === 'te'
-                ? 'మీ పొలం. మీ గొంతు. మీ వ్యవసాయ భాగస్వామి.'
+                ? 'మీ పొలం. మీ గొంతు. తెలివైన వ్యవసాయం.'
                 : currentLanguage === 'hi'
-                ? 'आपकी खेती. आपकी आवाज. आपका कृषि साथी।'
-                : 'Your Farm. Your Voice. Your Intelligent Farming Partner.'}
+                ? 'आपकी खेती. आपकी आवाज़. समझदार कृषि।'
+                : 'Your Farm. Your Voice. Smarter Farming.'}
             </p>
           </div>
-        </div>
+        </button>
 
-        {/* Action Controls */}
-        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-          {/* Location Badge */}
+        {/* Global Status & Quick Actions */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {farmerName && (
+            <div
+              className="hidden lg:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#E8F1E8] border border-[#176B45]/20 text-[#123C2D] text-xs font-semibold"
+              title="Active Farmer Profile"
+            >
+              <User className="w-3.5 h-3.5 text-[#176B45]" aria-hidden="true" />
+              <span className="max-w-[110px] truncate">{farmerName}</span>
+            </div>
+          )}
+
           <button
+            type="button"
             onClick={onOpenLocationModal}
-            className="hidden md:flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100/80 border border-emerald-200 text-emerald-900 text-xs font-medium transition"
+            className="hidden md:flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl bg-white hover:bg-[#E8F1E8]/70 border border-[#123C2D]/15 text-[#25332D] text-xs font-semibold transition"
             title="Change State & District"
+            aria-label={`Farming region: ${selectedDistrict}`}
           >
-            <MapPin className="w-3.5 h-3.5 text-emerald-700" />
+            <MapPin className="w-3.5 h-3.5 text-[#176B45]" aria-hidden="true" />
             <span className="truncate max-w-[90px]">{selectedDistrict}</span>
           </button>
 
-          {/* Language Switcher Badge */}
           <button
+            type="button"
             onClick={onOpenLanguageModal}
-            className="flex items-center gap-1 px-2 py-1.5 sm:px-2.5 rounded-lg bg-white shadow-xs border border-emerald-200 hover:border-emerald-400 text-emerald-900 text-xs font-semibold transition"
+            className="flex items-center gap-1 min-h-[40px] px-2 sm:px-3 py-1.5 rounded-xl bg-white hover:bg-[#E8F1E8]/70 border border-[#123C2D]/15 text-[#123C2D] text-xs font-semibold transition"
             title="Select Language"
+            aria-label={`Current language: ${langInfo.nativeName}. Change language`}
           >
-            <Globe className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-            <span className="text-xs">{langInfo.nativeName}</span>
+            <Globe className="w-3.5 h-3.5 text-[#176B45] shrink-0" aria-hidden="true" />
+            <span className="sm:hidden uppercase">{langInfo.code}</span>
+            <span className="hidden sm:inline">{langInfo.nativeName}</span>
           </button>
 
-          {/* Sync Status Pill */}
           {syncBadge && (
             <button
+              type="button"
               onClick={onTriggerSync}
-              className={`hidden sm:flex items-center gap-1 px-2 py-1 rounded-full text-[10px] font-bold border transition ${syncBadge.bg}`}
+              className={`hidden sm:flex items-center gap-1.5 min-h-[36px] px-2.5 py-1 rounded-full text-[11px] font-bold border transition ${syncBadge.bg}`}
               title={
                 syncState.lastSyncTimestamp
                   ? `Last synced: ${new Date(syncState.lastSyncTimestamp).toLocaleTimeString()}. Click to sync now.`
                   : 'Click to synchronize pending local changes'
               }
+              aria-label={`Sync status: ${syncBadge.text}`}
             >
               {syncBadge.icon}
               <span>{syncBadge.text}</span>
             </button>
           )}
 
-          {/* Offline Packs Button */}
           <button
-            onClick={onOpenPacksModal}
-            className="p-1.5 rounded-lg text-emerald-800 hover:bg-emerald-100/60 border border-transparent hover:border-emerald-200 transition"
-            title="Manage Downloaded Offline Knowledge Packs"
-          >
-            <Database className="w-4 h-4" />
-          </button>
-
-          {/* Connectivity Status & Simulated Toggle */}
-          <button
+            type="button"
             onClick={onToggleSimulatedOffline}
-            className={`flex items-center gap-1 px-2 py-1 sm:px-2.5 sm:py-1 rounded-full text-[10px] sm:text-[11px] font-bold transition shadow-xs border ${badge.bg}`}
-            title={`Status: ${connectivity.statusLabel}. Tap to simulate offline/online transition.`}
+            className={`flex items-center gap-1.5 min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-full text-[11px] font-bold transition border ${badge.bg}`}
+            title={`Status: ${connectivity.statusLabel}. Tap to toggle offline simulation.`}
+            aria-label={`Connectivity status: ${connectivity.statusLabel}`}
           >
             {badge.icon}
             <span>{badge.text}</span>
           </button>
 
-          {/* Farm Dashboard Button */}
           <button
-            onClick={onOpenFarmDashboardModal}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-bold transition shadow-xs"
-            title="Open Farm Manager Dashboard"
-          >
-            <Tractor className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-            <span className="hidden sm:inline">
-              {currentLanguage === 'te'
-                ? 'ఫామ్ మేనేజర్'
-                : currentLanguage === 'hi'
-                ? 'फार्म मैनेजर'
-                : 'Farm Manager'}
-            </span>
-          </button>
-
-          {/* Settings */}
-          <button
+            type="button"
             onClick={onOpenSettingsModal}
-            className="p-1.5 rounded-lg text-emerald-800 hover:bg-emerald-100/60 transition"
-            title="Settings & Privacy"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-white hover:bg-[#E8F1E8] border border-[#123C2D]/15 text-[#123C2D] transition"
+            title="Settings & Voice Readiness"
+            aria-label="Open Settings & Voice Readiness"
           >
-            <Settings className="w-4 h-4" />
+            <Settings className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
       </div>

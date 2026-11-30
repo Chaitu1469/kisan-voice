@@ -68,38 +68,43 @@ export const KnowledgePackManager: React.FC<KnowledgePackManagerProps> = ({
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in">
-      <div className="bg-white rounded-2xl shadow-2xl max-w-xl w-full max-h-[85vh] flex flex-col border border-emerald-900/15 overflow-hidden">
-        {/* Header */}
-        <div className="bg-[#f7faf5] border-b border-emerald-900/10 p-4 px-6 flex items-center justify-between">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/55 backdrop-blur-xs animate-fade-in"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Offline Agricultural Knowledge Packs"
+    >
+      <div className="bg-white rounded-2xl shadow-xl max-w-xl w-full max-h-[88vh] flex flex-col border border-[#123C2D]/15 overflow-hidden">
+        <div className="bg-[#FAF9F4] border-b border-[#123C2D]/10 p-4 px-5 sm:px-6 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <span className="p-2 rounded-xl bg-emerald-100 text-emerald-800">
-              <Database className="w-5 h-5" />
+            <span className="p-2 rounded-xl bg-[#E8F1E8] text-[#176B45]">
+              <Database className="w-5 h-5" aria-hidden="true" />
             </span>
             <div>
-              <h2 className="text-lg font-bold text-emerald-950 font-serif">
+              <h2 className="text-base sm:text-lg font-extrabold text-[#123C2D]">
                 Offline Agricultural Knowledge Packs
               </h2>
-              <p className="text-xs text-stone-600">
-                Download verified regional advisories directly to IndexedDB for 100% offline access
+              <p className="text-xs text-[#6B776F]">
+                Download verified regional ICAR advisories directly to IndexedDB
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-2 rounded-xl text-stone-500 hover:bg-stone-100 hover:text-stone-800 transition"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-[#6B776F] hover:bg-[#E8F1E8] transition"
+            aria-label="Close Knowledge Packs"
           >
-            <X className="w-5 h-5" />
+            <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
 
-        {/* Storage Summary */}
-        <div className="bg-emerald-50 px-6 py-2.5 border-b border-emerald-100 flex items-center justify-between text-xs font-medium text-emerald-900">
+        <div className="bg-[#E8F1E8]/70 px-5 sm:px-6 py-2.5 border-b border-[#176B45]/15 flex items-center justify-between text-xs font-semibold text-[#123C2D]">
           <span className="flex items-center gap-1.5">
-            <HardDrive className="w-4 h-4 text-emerald-700" />
-            <span>Local Offline Storage Used: <strong>{totalStorageKb} KB</strong></span>
+            <HardDrive className="w-4 h-4 text-[#176B45]" aria-hidden="true" />
+            <span>Local Storage Used: <strong>{totalStorageKb} KB</strong></span>
           </span>
-          <span className="bg-emerald-200/80 px-2 py-0.5 rounded-full text-[11px] font-bold text-emerald-950">
+          <span className="bg-white px-2.5 py-0.5 rounded-full text-[11px] font-bold text-[#176B45] border border-[#176B45]/20">
             {downloadedCount} / {packs.length} Installed
           </span>
         </div>

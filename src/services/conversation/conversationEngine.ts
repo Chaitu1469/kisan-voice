@@ -3430,6 +3430,45 @@ export class ConversationEngine {
     this.context.pendingClarification = null;
 
     if (clarificationType === 'lower_leaves') {
+      const mentionsUpperOnly =
+        (textLower.includes('upper') || textLower.includes('new') || textLower.includes('top')) &&
+        !textLower.includes('lower') &&
+        !textLower.includes('older') &&
+        !textLower.includes('bottom');
+
+      if (mentionsUpperOnly) {
+        this.context.detectedProblem = null;
+        const farmerName = this.getFarmerName();
+        const msg = this.getLocalizedText({
+          en: `Understood${farmerName ? `, ${farmerName}` : ''}. When new or upper leaves turn yellow first rather than older lower leaves, magnesium deficiency is less likely — possible causes include iron/zinc deficiency, early sucking pest stress, or moisture stress. Check leaf undersides closely and verify with a Soil Health Card or your local KVK officer before spraying.`,
+          te: 'కొత్త పై ఆకులు ముందుగా పసుపుగా మారితే అది మెగ్నీషియం లోపం కాకపోవచ్చు — ఇనుము/జింక్ లోపం లేదా రసం పీల్చే పురుగుల వల్ల కావచ్చు. ఆకుల అడుగు భాగాన్ని పరిశీలించి KVK నిపుణులను సంప్రదించండి.',
+          hi: 'यदि ऊपर की नई पत्तियां पहले पीली हो रही हैं, तो यह मैग्नीशियम की कमी नहीं होकर आयरन/जिंक की कमी या चूसक कीट का संकेत हो सकता है। छिड़काव से पहले पत्तियों के नीचे जांचें और KVK से सलाह लें।'
+        });
+        this.addAssistantTurn(msg);
+        return { responseText: msg, isDiagnosticComplete: true, intent: 'agricultural' };
+      }
+
+      const isDurationOnly =
+        (/\b(?:days?|weeks?|months?|yesterday|since)\b/i.test(textLower) || /\b(?:గత|రోజుల|दिनों|पहले)\b/.test(textLower)) &&
+        !isAffirmativeUtterance(textLower, textLower) &&
+        !isNegativeUtterance(textLower, textLower) &&
+        !textLower.includes('lower') &&
+        !textLower.includes('older') &&
+        !textLower.includes('bottom');
+
+      if (isDurationOnly) {
+        this.context.symptomDuration = textLower;
+        this.context.pendingClarification = 'lower_leaves';
+        const farmerName = this.getFarmerName();
+        const msg = this.getLocalizedText({
+          en: `Noted${farmerName ? `, ${farmerName}` : ''} (${textLower.replace(/[.!?]/g, '').trim()}). To narrow down the cause, are the older lower leaves turning yellow first, or are the new upper leaves also affected?`,
+          te: `సరే (${textLower.trim()}). ఖచ్చితమైన కారణం తెలుసుకోవడానికి, ముందుగా క్రింది పాత ఆకులు పసుపుగా మారుతున్నాయా లేక పై కొత్త ఆకులు కూడా మారుతున్నాయా?`,
+          hi: `नोट कर लिया (${textLower.trim()})। सही कारण जानने के लिए, क्या पहले नीचे की पुरानी पत्तियां पीली हो रही हैं या ऊपर की नई पत्तियां भी प्रभावित हैं?`
+        });
+        this.addAssistantTurn(msg);
+        return { responseText: msg, suggestedFollowUp: 'lower_leaves', isDiagnosticComplete: false, intent: 'agricultural' };
+      }
+
       const isYes =
         isAffirmativeUtterance(textLower, textLower) ||
         textLower.includes('older') ||

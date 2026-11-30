@@ -30,33 +30,38 @@ export const StateDistrictSelector: React.FC<StateDistrictSelectorProps> = ({
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in">
-      <div className="bg-white rounded-2xl shadow-2xl max-w-xl w-full max-h-[85vh] flex flex-col border border-emerald-900/15 overflow-hidden">
-        {/* Header */}
-        <div className="bg-[#f7faf5] border-b border-emerald-900/10 p-4 px-6 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <span className="p-2 rounded-xl bg-emerald-100 text-emerald-800">
-              <MapPin className="w-5 h-5" />
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/55 backdrop-blur-xs animate-fade-in"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Select Farming Region"
+    >
+      <div className="bg-white rounded-2xl shadow-xl max-w-xl w-full max-h-[88vh] flex flex-col border border-[#123C2D]/15 overflow-hidden">
+        <div className="bg-[#FAF9F4] border-b border-[#123C2D]/10 p-4 px-5 sm:px-6 flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <span className="p-2 rounded-xl bg-[#E8F1E8] text-[#176B45]">
+              <MapPin className="w-5 h-5" aria-hidden="true" />
             </span>
             <div>
-              <h2 className="text-lg font-bold text-emerald-950 font-serif">
+              <h2 className="text-base sm:text-lg font-extrabold text-[#123C2D]">
                 Select Farming Region
               </h2>
-              <p className="text-xs text-stone-600">
-                Tailors agricultural advisories, pest warnings and local weather
+              <p className="text-xs text-[#6B776F]">
+                Tailors agricultural advisories, pest warnings &amp; local weather
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-2 rounded-xl text-stone-500 hover:bg-stone-100 transition"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-[#6B776F] hover:bg-[#E8F1E8] transition"
+            aria-label="Close Region Selector"
           >
-            <X className="w-5 h-5" />
+            <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
 
-        {/* State Selection Horizontal Scroll */}
-        <div className="bg-emerald-50/60 p-3 px-6 border-b border-emerald-100/80 overflow-x-auto flex gap-2 no-scrollbar">
+        <div className="bg-[#E8F1E8]/60 p-3 px-5 sm:px-6 border-b border-[#123C2D]/10 overflow-x-auto flex gap-2 no-scrollbar">
           {INDIAN_STATES.map((state) => {
             const isSelected = state.name === activeState.name;
             const stateLabel =
@@ -68,15 +73,16 @@ export const StateDistrictSelector: React.FC<StateDistrictSelectorProps> = ({
 
             return (
               <button
+                type="button"
                 key={state.code}
                 onClick={() => {
                   setActiveState(state);
                   setSearchQuery('');
                 }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition ${
+                className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition ${
                   isSelected
-                    ? 'bg-emerald-800 text-white shadow-sm'
-                    : 'bg-white text-emerald-900 border border-emerald-200/70 hover:bg-emerald-100/60'
+                    ? 'bg-[#123C2D] text-white'
+                    : 'bg-white text-[#123C2D] border border-[#123C2D]/15 hover:bg-[#E8F1E8]'
                 }`}
               >
                 {stateLabel}
@@ -85,22 +91,20 @@ export const StateDistrictSelector: React.FC<StateDistrictSelectorProps> = ({
           })}
         </div>
 
-        {/* Search District */}
-        <div className="p-4 px-6 border-b border-stone-200">
+        <div className="p-4 px-5 sm:px-6 border-b border-[#123C2D]/10">
           <div className="relative">
-            <Search className="w-4 h-4 absolute left-3 top-2.5 text-stone-400" />
+            <Search className="w-4 h-4 absolute left-3 top-3 text-[#6B776F]" aria-hidden="true" />
             <input
               type="text"
               placeholder="Search district..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-4 py-2 text-xs rounded-xl bg-stone-100 border border-transparent focus:bg-white focus:border-emerald-600 outline-none transition"
+              className="w-full min-h-[42px] pl-9 pr-4 py-2 text-xs sm:text-sm rounded-xl bg-[#FAF9F4] border border-[#123C2D]/15 focus:bg-white focus:border-[#176B45] outline-none transition"
             />
           </div>
         </div>
 
-        {/* District Grid */}
-        <div className="p-6 overflow-y-auto flex-1 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <div className="p-4 sm:p-6 overflow-y-auto flex-1 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           {filteredDistricts.map((district) => {
             const isChosen =
               activeState.name === selectedState && district.name === selectedDistrict;
@@ -114,24 +118,25 @@ export const StateDistrictSelector: React.FC<StateDistrictSelectorProps> = ({
 
             return (
               <button
+                type="button"
                 key={district.name}
                 onClick={() => {
                   onSelect(activeState.name, district.name);
                   onClose();
                 }}
-                className={`p-3 rounded-xl border text-left transition flex items-center justify-between ${
+                className={`min-h-[56px] p-3 rounded-xl border text-left transition flex items-center justify-between ${
                   isChosen
-                    ? 'border-emerald-600 bg-emerald-50 text-emerald-950 font-bold'
-                    : 'border-stone-200 hover:border-emerald-300 hover:bg-stone-50 text-stone-800'
+                    ? 'border-[#176B45] bg-[#E8F1E8]/80 text-[#123C2D] font-bold'
+                    : 'border-[#123C2D]/12 hover:border-[#176B45]/40 hover:bg-[#FAF9F4] text-[#25332D]'
                 }`}
               >
-                <div>
+                <div className="min-w-0">
                   <div className="text-sm font-semibold">{districtLabel}</div>
-                  <div className="text-[11px] text-stone-500 truncate max-w-[180px]">
+                  <div className="text-[11px] text-[#6B776F] truncate max-w-[180px]">
                     Crops: {district.majorCrops.join(', ')}
                   </div>
                 </div>
-                {isChosen && <Check className="w-4 h-4 text-emerald-700" />}
+                {isChosen && <Check className="w-4 h-4 text-[#176B45] shrink-0" aria-hidden="true" />}
               </button>
             );
           })}

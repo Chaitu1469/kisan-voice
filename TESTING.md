@@ -15,7 +15,7 @@
 |---|---|---|
 | ORT WASM Sync | `node scripts/copy-ort-wasm.mjs` | **PASS** (Synced 8 ONNX Runtime WASM files to `public/ort/`) |
 | TypeScript Check | `node ./node_modules/typescript/bin/tsc --noEmit` | **PASS** (0 errors) |
-| Production Bundle | `node ./node_modules/vite/bin/vite.js build` | **PASS** (`15.07s` — `dist/index.html` 1.32 kB, `dist/assets/index-D35J8993.js` 769.92 kB, `dist/assets/whisperWorker-BVdY3gJU.js` 565.60 kB) |
+| Production Bundle | `node ./node_modules/vite/bin/vite.js build` | **PASS** (`15.97s` — `dist/index.html` 1.31 kB, `dist/assets/index-Cha73_qO.js` 796.69 kB, `dist/assets/index-ZBWbGUU8.css` 33.48 kB, `dist/assets/whisperWorker-BVdY3gJU.js` 565.60 kB) |
 
 ---
 
@@ -30,9 +30,9 @@
 | `test/halfDuplexTurn.test.js` | 12 | 0 | Half-duplex turn-taking, echo suppression, speaking cooldown |
 | `test/kisanVoice.test.js` | 48 | 0 | Cotton yellowing multi-turn clarifications (`lower_leaves`, `veins_green`) |
 | `test/voiceStateAndOfflineSync.test.js` | 57 | 0 | 17-state machine transitions, confirmation gating, offline sync queue |
-| `test/hackathonAuditSuite.test.js` | 39 | 0 | Hackathon audit scenarios, `MicLockManager` cross-tab coordination, `FarmerSessionService` `X-Farmer-Id` validation, Farmer Identity extraction/correction/rejection (`Ramesh` -> `Ravi` -> `Suresh`), 45-day cotton yellowing & paddy topic continuity |
+| `test/hackathonAuditSuite.test.js` | 41 | 0 | Hackathon audit scenarios, `MicLockManager` cross-tab coordination, `FarmerSessionService` `X-Farmer-Id` validation, Farmer Identity extraction/correction/rejection (`Ramesh` -> `Ravi` -> `Suresh`), 45-day cotton yellowing (`"About five days ago."` & upper-leaf distinction) & paddy topic continuity |
 | `test/realVoiceEngineAndCache.test.js` | 34 | 0 | Speech engine selector + runtime failure fallback, 48kHz->16kHz PCM resampling, opt-in model state, storage quota guard, Android `isFinal` dedup, queued `onend` resume, TTS speed clamping/watchdog, SW `kisan-voice-v5` vs `kisan-voice-asr-models-v1`, `vercel.json` `/ort/` exclusion, `ConnectivityService` cold-start 503 retry & backend-outage independence |
-| **Total Automated Unit Assertions** | **372** | **0** | **All 9 suites passed on final codebase** |
+| **Total Automated Unit Assertions** | **374** | **0** | **All 9 suites passed on final codebase** |
 
 ---
 
@@ -48,6 +48,7 @@ Executed cleanly against live Express (`:5000` & `:3000`), Vite dev (`:5173`), O
 | `test/singleCommandStartup.mjs` | **PASS** | Single-script backend + frontend boot, reverse proxy forwarding, clean shutdown |
 | `test/browserRealCapabilities.mjs` | **PASS** | Both **Google Chrome** & **Microsoft Edge**: `/ort/ort-wasm-simd-threaded.wasm` HTTP `200`, SW `kisan-voice-v5` active, opt-in Whisper catalog (`NOT INSTALLED` initially), live `getUserMedia` `Test Mic Capture` -> `Real Capture OK`, multi-turn UI + two-tab mic lock conflict (`another Kisan Voice browser tab`) |
 | `test/offlineWhisperAirplaneE2E.mjs` | **PASS** | True Chrome CDP Airplane Mode (`Network.emulateNetworkConditions offline=true`, `navigator.onLine === false`): opt-in download & `kisan-voice-asr-models-v1` Cache Storage persistence across offline reload, fake-mic WAV live UI turn -> offline Whisper Web Worker transcription -> spoken `Microsoft Ravi - English (India)` advisory response, and deterministic EN/HI/TE offline Whisper benchmark |
+| `test/responsiveUiAndScreenshotsE2E.mjs` | **PASS** | 10 responsive viewports (`320x640` through `1920x1080`, 0px overflow, visible CTAs), semantic `<header>`/`<nav>`/`<main>`, custom `<BrandLogo>` SVG check, Home -> Talk -> My Farm -> Records -> More navigation, live cotton conversation render & Desktop/Mobile PNG screenshot capture |
 
 ---
 
@@ -57,13 +58,13 @@ Measured inside `test/offlineWhisperAirplaneE2E.mjs` using `Xenova/whisper-tiny`
 
 | Metric | Observed Measurement |
 |---|---|
-| Cached Model Size (`Xenova/whisper-tiny` q8) | `43,622,127` bytes (~41.6 MiB across 7 model files; 13 assets in Cache Storage) |
-| Cold Worker Pipeline Load (Airplane Mode) | `4,051 ms` |
-| Live Fake-Mic UI Turn (`test/fixtures/en_cotton.wav`, 3.67s VAD capture + worker init/inference) | `10,157 ms` end-to-end -> *"I am growing cotton leaves or turning yellow."* (`5,792 ms` worker inference, main-thread heap `10 MB`) |
-| Warm Full-Clip English (`en_cotton.wav`, 5.13s) | `3,066 ms` (**RTF = `0.60`**, **WER = `0.13`** -> *"I am growing cotton leaves our turning yellow."*) |
-| Warm Hindi Clip (pre-offline `/api/tts` MP3: *"मेरा नाम रवि है"*) | `2,309 ms` (*"mirror nam Ravi"*, phonetic decoding with `whisper-tiny` q8) |
-| Warm Telugu Clip (pre-offline `/api/tts` MP3: *"నా పేరు రవి"*) | `2,331 ms` (*"Now Peru Ravi"*, phonetic decoding of *"నా పేరు రవి"* with `whisper-tiny` q8) |
-| Post-Benchmark Main-Thread JS Heap | `11 MB` (ONNX WASM weights isolated inside Web Worker) |
+| Cached Model Size (`Xenova/whisper-tiny` q8) | `43,622,127` bytes (~41.6 MiB across 7 model files) |
+| Cold Worker Pipeline Load (Airplane Mode) | `3,802 ms` |
+| Live Fake-Mic UI Turn (`test/fixtures/en_cotton.wav`, 3.58s VAD capture + worker init/inference) | `12,370 ms` end-to-end -> *"I am growing cotton leaves or turning yellow."* (`7,374 ms` worker round-trip, main-thread heap `8 MB`) |
+| Warm Full-Clip English (`en_cotton.wav`, 5.13s) | `4,961 ms` (**RTF = `0.97`**, **WER = `0.13`** -> *"I am growing cotton leaves our turning yellow."*) |
+| Warm Hindi Clip (pre-offline `/api/tts` MP3: *"मेरा नाम रवि है"*) | `4,855 ms` (*"mirror nam Ravi"*, phonetic decoding with `whisper-tiny` q8) |
+| Warm Telugu Clip (pre-offline `/api/tts` MP3: *"నా పేరు రవి"*) | `5,001 ms` (*"Now Peru Ravi"*, phonetic decoding of *"నా పేరు రవి"* with `whisper-tiny` q8) |
+| Post-Benchmark Main-Thread JS Heap | `6 MB` (ONNX WASM weights isolated inside Web Worker) |
 
 ---
 
