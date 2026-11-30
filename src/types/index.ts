@@ -147,6 +147,98 @@ export type ConversationState =
   | 'error'
   | 'ended';
 
+export type SpeechEngineId = 'browser_web_speech' | 'online_server_stt' | 'offline_whisper' | 'text_only';
+
+export type OfflineModelId = 'Xenova/whisper-tiny' | 'Xenova/whisper-base';
+
+export interface OfflineModelCatalogItem {
+  modelId: OfflineModelId;
+  name: string;
+  approxSizeMb: number;
+  ramRequirementMb: number;
+  recommendedFor: string;
+  languageAccuracyNote: string;
+}
+
+export interface OfflineModelStatus {
+  modelId: OfflineModelId;
+  name: string;
+  approxSizeMb: number;
+  ramRequirementMb: number;
+  state:
+    | 'not_downloaded'
+    | 'downloading'
+    | 'verifying'
+    | 'cached_ready'
+    | 'loading_worker'
+    | 'worker_ready'
+    | 'error';
+  progressPercent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  cachedVersion?: string;
+  errorMessage?: string;
+}
+
+export interface SpeechEngineResult {
+  transcript: string;
+  isFinal: boolean;
+  confidence?: number;
+  engineId: SpeechEngineId;
+  language: LanguageCode;
+  latencyMs?: number;
+  audioDurationMs?: number;
+  audioBytes?: number;
+  audioFormat?: string;
+  isPartial?: boolean;
+}
+
+export interface VoiceDiagnosticEvent {
+  timestamp: string;
+  event: string;
+  deviceBrowser: string;
+  permissionState: string;
+  audioFormat?: string;
+  audioBytes?: number;
+  durationMs?: number;
+  engineId: SpeechEngineId;
+  latencyMs?: number;
+  hasTranscript?: boolean;
+  playbackState?: string;
+  failureReason?: string;
+}
+
+export interface CapabilityReport {
+  checkedAt: string;
+  browserName: string;
+  osName: string;
+  userAgentShort: string;
+  isMobile: boolean;
+  isAndroid: boolean;
+  isSecureContext: boolean;
+  micPermission: 'granted' | 'denied' | 'prompt' | 'unknown' | 'unavailable';
+  hasAudioInputDevice: boolean;
+  audioInputCount: number;
+  getUserMediaSupported: boolean;
+  mediaRecorderSupported: boolean;
+  supportedAudioMimeTypes: string[];
+  audioContextSupported: boolean;
+  speechRecognitionSupported: boolean;
+  localTtsVoicesCount: number;
+  matchingLanguageVoicesCount: number;
+  offlineTtsSupportedForLanguage: boolean;
+  onlineTtsAvailable: boolean;
+  onlineSttConfigured: boolean;
+  internetReachable: boolean;
+  backendReachable: boolean;
+  storageQuotaBytes: number | null;
+  storageUsageBytes: number | null;
+  deviceMemoryGb: number | null;
+  offlineModelReady: boolean;
+  readyOfflineModelId: OfflineModelId | null;
+  recommendedEngine: SpeechEngineId;
+}
+
 export interface AudioState {
   masterState: MasterConversationState;
   isListening: boolean;
@@ -158,6 +250,11 @@ export interface AudioState {
   stateLabel: ConversationState;
   errorMessage: string | null;
   audioLevel: number; // 0 to 100 for visualizer
+  audioBands?: number[]; // Real Web Audio API FFT spectrum bars (0-100)
+  speechRate?: number;
+  activeSpeechEngine?: SpeechEngineId;
+  preferredSpeechEngine?: SpeechEngineId | 'auto';
+  offlineModelReady?: boolean;
   voiceInputAvailable?: boolean;
   voiceOutputAvailable?: boolean;
   sttStatusMessage?: string | null;

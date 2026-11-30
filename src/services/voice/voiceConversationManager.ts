@@ -1,7 +1,19 @@
-import { AudioState, ConversationState, LanguageCode, MasterConversationState } from '../../types';
+import {
+  AudioState,
+  CapabilityReport,
+  ConversationState,
+  LanguageCode,
+  MasterConversationState,
+  SpeechEngineId
+} from '../../types';
 import { AudioManager } from '../audio/audioManager';
 import { micLockManager } from '../audio/micLockManager';
 import { SpeechRecognitionService } from '../speech/speechRecognitionService';
+import { OnlineAudioTranscriptionEngine } from '../speech/engines/OnlineAudioTranscriptionEngine';
+import { OfflineWhisperEngine } from '../speech/engines/OfflineWhisperEngine';
+import { offlineModelManager } from '../speech/offlineModelManager';
+import { capabilityDetectionService } from '../speech/capabilityDetectionService';
+import { speechEngineSelector } from '../speech/speechEngineSelector';
 import { SpeechSynthesisService } from '../tts/speechSynthesisService';
 import { connectivityService } from '../connectivity/connectivityService';
 import { voiceStateMachine } from './voiceStateMachine';
@@ -14,23 +26,35 @@ export interface VoiceManagerCallbacks {
 
 /**
  * VoiceConversationManager:
- * Enforces the complete real-time half-duplex voice lifecycle:
- * IDLE -> AUDIO_INITIALIZATION -> LISTENING -> PROCESSING -> UNDERSTANDING ->
- * EXECUTING -> SPEAKING -> AUDIO_SETTLING -> LISTENING
+ * Unified Real-Time Online + Offline Half-Duplex Voice Orchestrator.
+ * Coordinates:
+ *  - Multi-engine ASR selection (BrowserSpeechEngine / OnlineAudioTranscriptionEngine / OfflineWhisperEngine / Text fallback)
+ *  - Android Chrome single-capture permission probe & audio focus management
+ *  - Cross-tab MicLockManager & visibility suspension recovery
+ *  - Half-duplex TTS playback with barge-in interruption, speed control & watchdog recovery
  */
 export class VoiceConversationManager {
   public audioManager: AudioManager;
   public speechRecognition: SpeechRecognitionService;
+  public onlineAudioEngine: OnlineAudioTranscriptionEngine;
+  public offlineWhisperEngine: OfflineWhisperEngine;
   public speechSynthesis: SpeechSynthesisService;
 
   private masterState: MasterConversationState = 'IDLE';
   private isSessionActive: boolean = false;
+  private isInitializingSession: boolean = false;
   private isProcessingTurn: boolean = false;
   private isMuted: boolean = false;
   private currentLanguage: LanguageCode = 'en';
+  private preferredEngine: SpeechEngineId | 'auto' = 'auto';
+  private activeEngineId: SpeechEngineId = 'text_only';
+  private serverSttConfigured: boolean = false;
+
   private settlingTimer: number | null = null;
   private vadDecayTimer: number | null = null;
   private micLockUnsub: (() => void) | null = null;
+  private voicesUnsub: (() => void) | null = null;
+  private modelUnsub: (() => void) | null = null;
   private visibilityHandler: (() => void) | null = null;
   private callbacks: VoiceManagerCallbacks;
 
@@ -44,6 +68,11 @@ export class VoiceConversationManager {
     stateLabel: 'idle',
     errorMessage: null,
     audioLevel: 0,
+    audioBands: undefined,
+    speechRate: 0.95,
+    activeSpeechEngine: 'browser_web_speech',
+    preferredSpeechEngine: 'auto',
+    offlineModelReady: false,
     voiceInputAvailable: true,
     voiceOutputAvailable: true,
     sttStatusMessage: null,
@@ -57,7 +86,18 @@ export class VoiceConversationManager {
     this.currentLanguage = initialLang;
     this.audioManager = new AudioManager();
     this.speechRecognition = new SpeechRecognitionService();
+    this.onlineAudioEngine = new OnlineAudioTranscriptionEngine(this.audioManager);
+    this.offlineWhisperEngine = new OfflineWhisperEngine();
     this.speechSynthesis = new SpeechSynthesisService();
+
+    this.voicesUnsub = this.speechSynthesis.onVoicesLoaded(() => {
+      this.updateCapabilitiesStatus();
+    });
+
+    this.modelUnsub = offlineModelManager.subscribe(() => {
+      this.updateCapabilitiesStatus();
+    });
+
     this.speechSynthesis.setStatusListener((ttsStatus) => {
       const isFailureOrUnavailable =
         ttsStatus === 'TTS provider unavailable' ||
@@ -71,11 +111,12 @@ export class VoiceConversationManager {
 
     this.micLockUnsub = micLockManager.onExternalLock(() => {
       if (this.isSessionActive) {
+        this.pauseAllSpeechEngines('external_tab_lock');
         this.audioManager.stop();
-        this.speechRecognition.stop();
         this.patchAudioState({
           voiceInputAvailable: false,
           micLockConflict: true,
+          audioBands: undefined,
           sttStatusMessage: 'Microphone taken over by another Kisan Voice tab. Use text input here.'
         });
       }
@@ -85,21 +126,32 @@ export class VoiceConversationManager {
       this.visibilityHandler = () => {
         if (!this.isSessionActive) return;
         if (document.visibilityState === 'hidden') {
-          this.speechRecognition.pauseRecognition('tab_hidden');
+          this.pauseAllSpeechEngines('tab_hidden');
         } else if (
           document.visibilityState === 'visible' &&
           !this.isMuted &&
           !this.currentAudioState.micLockConflict &&
-          connectivityService.getState().isOnline &&
-          this.speechRecognition.isSupported() &&
+          this.activeEngineId !== 'text_only' &&
           (this.masterState === 'LISTENING' ||
             this.masterState === 'WAITING_FOR_CONFIRMATION' ||
             this.masterState === 'WAITING_FOR_CLARIFICATION')
         ) {
-          this.speechRecognition.resumeRecognition('tab_visible');
+          this.resumeActiveSpeechEngine('tab_visible');
         }
       };
       document.addEventListener('visibilitychange', this.visibilityHandler);
+    }
+
+    if (typeof fetch === 'function' && typeof window !== 'undefined') {
+      fetch('/api/stt/status')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d && typeof d.serverSttConfigured === 'boolean') {
+            this.serverSttConfigured = d.serverSttConfigured;
+            this.updateCapabilitiesStatus();
+          }
+        })
+        .catch(() => {});
     }
   }
 
@@ -115,9 +167,56 @@ export class VoiceConversationManager {
     return this.isSessionActive;
   }
 
+  public unlockAudioSync(): void {
+    this.audioManager.unlockSync();
+    this.speechSynthesis.unlockAudioSync();
+  }
+
+  public setSpeechRate(rate: number): number {
+    const updated = this.speechSynthesis.setSpeechRate(rate);
+    this.patchAudioState({ speechRate: updated });
+    return updated;
+  }
+
+  public adjustSpeechRate(delta: number): number {
+    return this.setSpeechRate(this.speechSynthesis.getSpeechRate() + delta);
+  }
+
+  public runMicrophoneSelfTest() {
+    return this.audioManager.runCaptureSelfTest();
+  }
+
+  public async probeCapabilities(): Promise<CapabilityReport> {
+    const conn = connectivityService.getState();
+    return capabilityDetectionService.probeAllCapabilities(this.currentLanguage, {
+      internetReachable: conn.internetReachable,
+      backendReachable: conn.apiServerReachable,
+      onlineSttConfigured: this.serverSttConfigured,
+      onlineTtsAvailable: conn.isOnline && this.speechSynthesis.isOnlineTtsAvailable()
+    });
+  }
+
+  public getPreferredSpeechEngine(): SpeechEngineId | 'auto' {
+    return this.preferredEngine;
+  }
+
+  public async setPreferredSpeechEngine(engine: SpeechEngineId | 'auto'): Promise<void> {
+    this.preferredEngine = engine;
+    this.patchAudioState({ preferredSpeechEngine: engine });
+    if (this.isSessionActive) {
+      const lang = this.currentLanguage;
+      this.endSession();
+      await this.startSession(lang);
+    } else {
+      this.updateCapabilitiesStatus();
+    }
+  }
+
   public setLanguage(lang: LanguageCode): void {
     this.currentLanguage = lang;
     this.speechRecognition.setLanguage(lang);
+    this.onlineAudioEngine.setLanguage(lang);
+    this.offlineWhisperEngine.setLanguage(lang);
     this.updateCapabilitiesStatus();
   }
 
@@ -126,16 +225,21 @@ export class VoiceConversationManager {
     if (conn.isOnline) {
       this.speechSynthesis.resetOnlineCircuit();
     }
-    const sttSupported = this.speechRecognition.isSupported() && conn.isOnline;
+    const isSecure = typeof window === 'undefined' ? true : window.isSecureContext !== false;
+    const decision = speechEngineSelector.selectEngine({
+      preferredEngine: this.preferredEngine,
+      isOnline: conn.isOnline,
+      isSecureContext: isSecure,
+      browserWebSpeechSupported: this.speechRecognition.isSupported(),
+      serverSttConfigured: this.serverSttConfigured,
+      mediaRecorderSupported: this.onlineAudioEngine.isSupported(),
+      language: this.currentLanguage
+    });
+
+    const prevEngineId = this.activeEngineId;
+    const sttSupported = decision.engineId !== 'text_only';
     const ttsSupported = this.speechSynthesis.isLanguageSpeakable(this.currentLanguage, conn.isOnline);
     const ttsStatus = this.speechSynthesis.computeCapabilityStatus(this.currentLanguage, conn.isOnline);
-
-    let sttMsg: string | null = null;
-    if (!this.speechRecognition.isSupported()) {
-      sttMsg = 'Browser speech recognition is unavailable here. Use text input below.';
-    } else if (!conn.isOnline) {
-      sttMsg = 'Offline mode: Browser microphone ASR needs internet. Use text input or quick commands.';
-    }
 
     let ttsMsg: string | null = null;
     if (!ttsSupported) {
@@ -145,24 +249,58 @@ export class VoiceConversationManager {
     }
 
     this.patchAudioState({
-      voiceInputAvailable: sttSupported,
+      activeSpeechEngine: decision.engineId,
+      preferredSpeechEngine: this.preferredEngine,
+      offlineModelReady: decision.isOfflineReady,
+      voiceInputAvailable: this.currentAudioState.micLockConflict ? false : sttSupported,
       voiceOutputAvailable: ttsSupported,
-      sttStatusMessage: sttMsg,
-      ttsStatus: ttsStatus,
+      sttStatusMessage:
+        this.currentAudioState.micLockConflict
+          ? this.currentAudioState.sttStatusMessage
+          : decision.engineId === 'text_only' || !conn.isOnline
+          ? decision.reasonMessage
+          : null,
+      ttsStatus,
       ttsStatusMessage: ttsMsg
     });
 
-    // Keep voice state machine honest when connectivity changes mid-session
-    if (this.isSessionActive && !this.isProcessingTurn && !this.speechSynthesis.isSpeaking()) {
-      if (!conn.isOnline && this.masterState !== 'OFFLINE' && this.masterState !== 'ERROR') {
-        this.speechRecognition.pauseRecognition('connectivity_offline');
-        this.transitionState('OFFLINE', 'internet_disconnected');
-      } else if (conn.isOnline && this.masterState === 'OFFLINE') {
-        this.transitionState('LISTENING', 'internet_restored');
-        if (this.speechRecognition.isSupported() && !this.isMuted) {
-          this.speechRecognition.resumeRecognition('internet_restored');
+    // Dynamic online <-> offline engine handoff during an active session (zero data loss; skipped while initializing or capturing/transcribing a turn)
+    if (
+      this.isSessionActive &&
+      !this.isInitializingSession &&
+      !this.isProcessingTurn &&
+      !this.speechSynthesis.isSpeaking() &&
+      this.masterState !== 'SPEECH_DETECTED' &&
+      this.masterState !== 'FINALIZING_TRANSCRIPT'
+    ) {
+      if (!conn.isOnline) {
+        if (decision.engineId === 'offline_whisper' && prevEngineId !== 'offline_whisper') {
+          this.switchEngineMidSession('offline_whisper');
+        } else if (decision.engineId === 'text_only' && this.masterState !== 'OFFLINE' && this.masterState !== 'ERROR') {
+          this.pauseAllSpeechEngines('connectivity_offline_no_model');
+          this.activeEngineId = 'text_only';
+          this.transitionState('OFFLINE', 'internet_disconnected');
+        }
+      } else if (conn.isOnline && (this.masterState === 'OFFLINE' || prevEngineId !== decision.engineId)) {
+        if (decision.engineId !== 'text_only' && prevEngineId !== decision.engineId) {
+          this.switchEngineMidSession(decision.engineId);
+        } else if (this.masterState === 'OFFLINE') {
+          this.transitionState('LISTENING', 'internet_restored');
+          if (!this.isMuted && this.activeEngineId !== 'text_only') {
+            this.resumeActiveSpeechEngine('internet_restored');
+          }
         }
       }
+    }
+  }
+
+  private async switchEngineMidSession(targetEngine: SpeechEngineId): Promise<void> {
+    this.pauseAllSpeechEngines('engine_switch');
+    this.audioManager.stop();
+    this.activeEngineId = targetEngine;
+    await this.initializeEnginePipeline(targetEngine, this.currentLanguage);
+    if (this.masterState !== 'ERROR') {
+      this.transitionState('LISTENING', `switched_to_${targetEngine}`);
     }
   }
 
@@ -171,19 +309,44 @@ export class VoiceConversationManager {
     this.callbacks.onAudioStateChange(this.currentAudioState);
   }
 
+  private pauseAllSpeechEngines(reason: string): void {
+    this.speechRecognition.pauseRecognition(reason);
+    this.onlineAudioEngine.pauseRecognition(reason);
+    this.offlineWhisperEngine.pauseRecognition(reason);
+  }
+
+  private resumeActiveSpeechEngine(reason: string): void {
+    if (this.activeEngineId === 'browser_web_speech') {
+      this.speechRecognition.resumeRecognition(reason);
+    } else if (this.activeEngineId === 'online_server_stt') {
+      this.onlineAudioEngine.resumeRecognition(reason);
+    } else if (this.activeEngineId === 'offline_whisper') {
+      this.offlineWhisperEngine.resumeRecognition(reason);
+    }
+  }
+
+  private setActiveSpeechEngineState(nextState: MasterConversationState): void {
+    if (this.activeEngineId === 'browser_web_speech') {
+      this.speechRecognition.setState(nextState);
+    } else if (this.activeEngineId === 'online_server_stt') {
+      this.onlineAudioEngine.setState(nextState);
+    } else if (this.activeEngineId === 'offline_whisper') {
+      this.offlineWhisperEngine.setState(nextState);
+    } else {
+      this.speechRecognition.setState(nextState);
+    }
+  }
+
   public transitionState(nextState: MasterConversationState, reason: string = ''): void {
     const prev = this.masterState;
     this.masterState = nextState;
     console.log(`[VoiceConversationManager] STATE: ${prev} -> ${nextState} | Reason: "${reason}"`);
 
-    // Drive the central 17-state machine
     voiceStateMachine.transition(nextState, reason);
-
-    this.speechRecognition.setState(nextState);
+    this.setActiveSpeechEngineState(nextState);
 
     let label: ConversationState = 'idle';
-    if (nextState === 'AUDIO_INITIALIZATION') label = 'initializing';
-    else if (nextState === 'INITIALIZING_AUDIO') label = 'initializing';
+    if (nextState === 'AUDIO_INITIALIZATION' || nextState === 'INITIALIZING_AUDIO') label = 'initializing';
     else if (nextState === 'LISTENING') label = 'listening';
     else if (nextState === 'SPEECH_DETECTED') label = 'speech_detected';
     else if (nextState === 'FINALIZING_TRANSCRIPT') label = 'transcribing';
@@ -221,51 +384,222 @@ export class VoiceConversationManager {
   public async startSession(language: LanguageCode): Promise<void> {
     this.currentLanguage = language;
     this.isSessionActive = true;
+    this.isInitializingSession = true;
     this.isMuted = false;
+    this.unlockAudioSync();
     this.transitionState('INITIALIZING_AUDIO', 'user_started_session');
 
-    await this.speechSynthesis.unlockAudio();
+    try {
+      await this.speechSynthesis.unlockAudio();
+      await offlineModelManager.syncPersistedState().catch(() => {});
 
-    // Multi-tab microphone coordination lock
-    const lockResult = micLockManager.acquireLock();
-    if (!lockResult.acquired) {
-      this.updateCapabilitiesStatus();
-      this.patchAudioState({
-        voiceInputAvailable: false,
-        micLockConflict: true,
-        sttStatusMessage: 'Microphone is already active in another Kisan Voice browser tab. End that session or use text input here.'
+      const isSecure = typeof window === 'undefined' ? true : window.isSecureContext !== false;
+      if (!isSecure) {
+        this.activeEngineId = 'text_only';
+        this.isInitializingSession = false;
+        this.updateCapabilitiesStatus();
+        this.patchAudioState({
+          voiceInputAvailable: false,
+          activeSpeechEngine: 'text_only',
+          errorMessage: 'Browser microphone capture requires HTTPS or localhost. Text input remains active.'
+        });
+        this.transitionState(connectivityService.getState().isOnline ? 'LISTENING' : 'OFFLINE', 'insecure_context_text_mode');
+        return;
+      }
+
+      // Multi-tab microphone coordination lock
+      const lockResult = micLockManager.acquireLock();
+      if (!lockResult.acquired) {
+        this.activeEngineId = 'text_only';
+        this.isInitializingSession = false;
+        this.updateCapabilitiesStatus();
+        this.patchAudioState({
+          voiceInputAvailable: false,
+          micLockConflict: true,
+          activeSpeechEngine: 'text_only',
+          sttStatusMessage: 'Microphone is already active in another Kisan Voice browser tab. End that session or use text input here.'
+        });
+        this.transitionState(connectivityService.getState().isOnline ? 'LISTENING' : 'OFFLINE', 'mic_held_by_other_tab');
+        return;
+      }
+      this.patchAudioState({ micLockConflict: false, errorMessage: null });
+
+      const conn = connectivityService.getState();
+      const decision = speechEngineSelector.selectEngine({
+        preferredEngine: this.preferredEngine,
+        isOnline: conn.isOnline,
+        isSecureContext: isSecure,
+        browserWebSpeechSupported: this.speechRecognition.isSupported(),
+        serverSttConfigured: this.serverSttConfigured,
+        mediaRecorderSupported: this.onlineAudioEngine.isSupported(),
+        language
       });
-      this.transitionState(connectivityService.getState().isOnline ? 'LISTENING' : 'OFFLINE', 'mic_held_by_other_tab');
-      return;
+
+      this.activeEngineId = decision.engineId;
+      this.patchAudioState({
+        activeSpeechEngine: decision.engineId,
+        offlineModelReady: decision.isOfflineReady
+      });
+
+      const micGranted = await this.initializeEnginePipeline(decision.engineId, language);
+      this.isInitializingSession = false;
+      this.updateCapabilitiesStatus();
+
+      if (!micGranted && decision.engineId !== 'text_only') {
+        micLockManager.releaseLock();
+        this.transitionState('ERROR', 'mic_permission_or_device_failed');
+        return;
+      }
+
+      if (decision.engineId === 'offline_whisper') {
+        this.transitionState('LISTENING', 'offline_whisper_ready');
+      } else if (conn.isOnline) {
+        this.transitionState('LISTENING', 'audio_pipeline_ready');
+      } else {
+        this.transitionState('OFFLINE', 'started_offline_local_mode');
+      }
+    } finally {
+      this.isInitializingSession = false;
     }
-    this.patchAudioState({ micLockConflict: false });
+  }
+
+  private async initializeEnginePipeline(engineId: SpeechEngineId, language: LanguageCode): Promise<boolean> {
+    if (engineId === 'text_only') {
+      return true;
+    }
 
     const isMobileBrowser =
       typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
-    const conn = connectivityService.getState();
+    const hasGetUserMedia = typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia);
 
-    // On mobile browsers where getUserMedia and SpeechRecognition contend for Android OS audio focus,
-    // verify mic permission cleanly without holding a duplicate AudioContext stream during ASR.
-    if (isMobileBrowser && this.speechRecognition.isSupported() && conn.isOnline && typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
-      try {
-        const probeStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        probeStream.getTracks().forEach((t) => t.stop());
-      } catch {
-        micLockManager.releaseLock();
-        this.patchAudioState({
-          voiceInputAvailable: false,
-          sttStatusMessage: 'Microphone permission denied or unavailable. Use text input below.',
-          errorMessage: 'Microphone access denied or unavailable. Text fallback is active.'
+    const commonCallbacks = {
+      onTranscriptUpdate: (interim: string, finalSoFar: string) => {
+        const st = this.masterState;
+        if (
+          st === 'LISTENING' ||
+          st === 'SPEECH_DETECTED' ||
+          st === 'WAITING_FOR_CONFIRMATION' ||
+          st === 'WAITING_FOR_CLARIFICATION'
+        ) {
+          this.callbacks.onTranscriptUpdate(interim, finalSoFar);
+        }
+      },
+      onFinalizingTranscript: () => {
+        if (this.vadDecayTimer) {
+          window.clearTimeout(this.vadDecayTimer);
+          this.vadDecayTimer = null;
+        }
+        if (this.masterState === 'SPEECH_DETECTED' || this.masterState === 'LISTENING') {
+          this.transitionState('FINALIZING_TRANSCRIPT', 'silence_threshold_reached');
+        }
+      },
+      onError: (errMsg: string, isFatal: boolean) => {
+        capabilityDetectionService.recordDiagnosticEvent({
+          event: 'stt_error',
+          permissionState: isFatal ? 'denied_or_error' : 'granted',
+          engineId,
+          failureReason: errMsg
         });
+        if (isFatal) {
+          this.audioManager.stop();
+          micLockManager.releaseLock();
+          this.patchAudioState({ errorMessage: errMsg, voiceInputAvailable: false, audioBands: undefined });
+          this.transitionState('ERROR', `stt_fatal: ${errMsg}`);
+        } else {
+          this.patchAudioState({ sttStatusMessage: errMsg });
+          if (this.isSessionActive && !this.isProcessingTurn && this.masterState === 'FINALIZING_TRANSCRIPT') {
+            this.transitionState('LISTENING', 'stt_non_fatal_resume');
+            if (!this.isMuted) {
+              this.resumeActiveSpeechEngine('stt_non_fatal_resume');
+            }
+          }
+        }
+      },
+      onStateChange: (subState: 'listening' | 'transcribing' | 'idle') => {
+        if (
+          subState === 'listening' &&
+          this.isSessionActive &&
+          !this.isProcessingTurn &&
+          this.masterState === 'FINALIZING_TRANSCRIPT'
+        ) {
+          this.transitionState('LISTENING', 'engine_ready_after_empty_turn');
+          if (!this.isMuted) {
+            this.resumeActiveSpeechEngine('engine_ready_after_empty_turn');
+          }
+          return;
+        }
+        if (
+          this.masterState === 'LISTENING' ||
+          this.masterState === 'SPEECH_DETECTED' ||
+          this.masterState === 'WAITING_FOR_CONFIRMATION' ||
+          this.masterState === 'WAITING_FOR_CLARIFICATION'
+        ) {
+          const patch: Partial<AudioState> = {
+            stateLabel: subState === 'transcribing' ? 'transcribing' : this.currentAudioState.stateLabel
+          };
+          if (isMobileBrowser && engineId === 'browser_web_speech') {
+            patch.speechDetected = subState === 'transcribing';
+          }
+          this.patchAudioState(patch);
+        }
       }
-    } else {
+    };
+
+    // Case 1: Browser Web Speech on mobile -> single-shot permission probe + release tracks so Android OS focus stays free
+    if (engineId === 'browser_web_speech' && isMobileBrowser && hasGetUserMedia) {
+      try {
+        const probeStream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: { ideal: true }, noiseSuppression: { ideal: true }, autoGainControl: { ideal: true } }
+        });
+        probeStream.getTracks().forEach((t) => t.stop());
+      } catch (err: any) {
+        const reason =
+          err?.name === 'NotAllowedError'
+            ? 'Microphone permission was denied. Allow mic access in Android site settings or use text input.'
+            : err?.name === 'NotFoundError'
+            ? 'No microphone hardware found on this device.'
+            : 'Microphone unavailable on mobile browser. Text input remains active.';
+        this.patchAudioState({ voiceInputAvailable: false, sttStatusMessage: reason, errorMessage: reason });
+        capabilityDetectionService.recordDiagnosticEvent({
+          event: 'mobile_mic_probe_failed',
+          permissionState: err?.name || 'denied',
+          engineId,
+          failureReason: reason
+        });
+        return false;
+      }
+
+      this.speechRecognition.start(language, {
+        ...commonCallbacks,
+        onTurnComplete: async (fullText, confidence) => {
+          capabilityDetectionService.recordDiagnosticEvent({
+            event: 'turn_transcribed',
+            permissionState: 'granted',
+            engineId: 'browser_web_speech',
+            hasTranscript: Boolean(fullText)
+          });
+          if (typeof confidence === 'number' && confidence > 0 && confidence < 0.52) {
+            this.patchAudioState({
+              sttStatusMessage: `Low speech confidence (${Math.round(confidence * 100)}%). Use "Correct transcript" if needed.`
+            });
+          } else {
+            this.patchAudioState({ sttStatusMessage: null });
+          }
+          await this.handleFarmerInput(fullText);
+        }
+      });
+      return true;
+    }
+
+    // Case 2: Desktop Browser Web Speech OR Local Offline Whisper OR Online Server MediaRecorder
+    if (hasGetUserMedia) {
       try {
         await this.audioManager.start(
-          (level) => {
-            this.patchAudioState({
-              audioLevel: level,
-              speechDetected: level > 15
-            });
+          (level, bands) => {
+            this.patchAudioState({ audioLevel: level, audioBands: bands, speechDetected: level > 15 });
+            if (engineId === 'online_server_stt') {
+              this.onlineAudioEngine.onAudioEnergyLevel(level);
+            }
           },
           () => {
             if (this.masterState === 'LISTENING') {
@@ -282,49 +616,43 @@ export class VoiceConversationManager {
             micLockManager.releaseLock();
             this.patchAudioState({
               voiceInputAvailable: false,
+              audioBands: undefined,
               sttStatusMessage: disconnectReason,
               errorMessage: disconnectReason
             });
             this.transitionState('ERROR', 'audio_device_disconnected');
-          }
+          },
+          engineId === 'offline_whisper'
+            ? (pcm16k, rms) => this.offlineWhisperEngine.pushPcm16kChunk(pcm16k, rms)
+            : undefined
         );
       } catch (micErr: any) {
-        micLockManager.releaseLock();
-        // Allow text-based conversation fallback even if microphone is missing/denied
+        const reason =
+          micErr?.name === 'NotAllowedError'
+            ? 'Microphone permission denied. Allow mic access or type below.'
+            : micErr?.name === 'NotFoundError'
+            ? 'No microphone hardware found. You can continue using text input below.'
+            : 'Microphone unavailable or busy. You can continue using text input below.';
         this.patchAudioState({
           voiceInputAvailable: false,
-          sttStatusMessage: 'Microphone unavailable or denied. You can continue using text input below.',
-          errorMessage: 'Microphone access denied or unavailable. Text fallback is active.'
+          audioBands: undefined,
+          sttStatusMessage: reason,
+          errorMessage: reason
         });
+        return false;
       }
     }
 
-    this.updateCapabilitiesStatus();
-
-    const latestConn = connectivityService.getState();
-    if (this.speechRecognition.isSupported() && latestConn.isOnline) {
+    if (engineId === 'browser_web_speech') {
       this.speechRecognition.start(language, {
-        onTranscriptUpdate: (interim, finalSoFar) => {
-          const st = this.masterState;
-          if (
-            st === 'LISTENING' ||
-            st === 'SPEECH_DETECTED' ||
-            st === 'WAITING_FOR_CONFIRMATION' ||
-            st === 'WAITING_FOR_CLARIFICATION'
-          ) {
-            this.callbacks.onTranscriptUpdate(interim, finalSoFar);
-          }
-        },
-        onFinalizingTranscript: () => {
-          if (this.vadDecayTimer) {
-            window.clearTimeout(this.vadDecayTimer);
-            this.vadDecayTimer = null;
-          }
-          if (this.masterState === 'SPEECH_DETECTED' || this.masterState === 'LISTENING') {
-            this.transitionState('FINALIZING_TRANSCRIPT', 'silence_threshold_reached');
-          }
-        },
+        ...commonCallbacks,
         onTurnComplete: async (fullText, confidence) => {
+          capabilityDetectionService.recordDiagnosticEvent({
+            event: 'turn_transcribed',
+            permissionState: 'granted',
+            engineId: 'browser_web_speech',
+            hasTranscript: Boolean(fullText)
+          });
           if (typeof confidence === 'number' && confidence > 0 && confidence < 0.52) {
             this.patchAudioState({
               sttStatusMessage: `Low speech confidence (${Math.round(confidence * 100)}%). Use "Correct transcript" if needed.`
@@ -333,44 +661,72 @@ export class VoiceConversationManager {
             this.patchAudioState({ sttStatusMessage: null });
           }
           await this.handleFarmerInput(fullText);
-        },
-        onError: (errMsg, isFatal) => {
-          if (isFatal) {
-            this.transitionState('ERROR', `stt_fatal: ${errMsg}`);
-            this.patchAudioState({ errorMessage: errMsg, voiceInputAvailable: false });
-          } else {
-            this.patchAudioState({ sttStatusMessage: errMsg });
-          }
-        },
-        onStateChange: (subState) => {
-          if (
-            this.masterState === 'LISTENING' ||
-            this.masterState === 'SPEECH_DETECTED' ||
-            this.masterState === 'WAITING_FOR_CONFIRMATION' ||
-            this.masterState === 'WAITING_FOR_CLARIFICATION'
-          ) {
-            this.patchAudioState({
-              stateLabel: subState === 'transcribing' ? 'transcribing' : this.currentAudioState.stateLabel
-            });
-          }
+        }
+      });
+    } else if (engineId === 'online_server_stt') {
+      this.onlineAudioEngine.start(language, {
+        ...commonCallbacks,
+        onTurnComplete: async (res) => {
+          capabilityDetectionService.recordDiagnosticEvent({
+            event: 'turn_transcribed',
+            permissionState: 'granted',
+            engineId: res.engineId,
+            audioFormat: res.audioFormat,
+            audioBytes: res.audioBytes,
+            durationMs: res.audioDurationMs,
+            latencyMs: res.latencyMs,
+            hasTranscript: Boolean(res.transcript)
+          });
+          await this.handleFarmerInput(res.transcript);
+        }
+      });
+    } else if (engineId === 'offline_whisper') {
+      this.offlineWhisperEngine.start(language, {
+        ...commonCallbacks,
+        onTurnComplete: async (res) => {
+          capabilityDetectionService.recordDiagnosticEvent({
+            event: 'offline_turn_transcribed',
+            permissionState: 'granted',
+            engineId: res.engineId,
+            audioFormat: res.audioFormat,
+            audioBytes: res.audioBytes,
+            durationMs: res.audioDurationMs,
+            latencyMs: res.latencyMs,
+            hasTranscript: Boolean(res.transcript)
+          });
+          await this.handleFarmerInput(res.transcript);
         }
       });
     }
 
-    if (conn.isOnline) {
-      this.transitionState('LISTENING', 'audio_pipeline_ready');
-    } else {
-      this.transitionState('OFFLINE', 'started_offline_local_mode');
-    }
+    return true;
   }
 
-  public async handleFarmerInput(text: string): Promise<void> {
+  public async handleFarmerInput(text: string, allowInterruptSpeech = false): Promise<void> {
+    if (
+      allowInterruptSpeech &&
+      (this.masterState === 'SPEAKING' ||
+        this.masterState === 'AUDIO_SETTLING' ||
+        this.speechSynthesis.isSpeaking())
+    ) {
+      if (this.settlingTimer) {
+        window.clearTimeout(this.settlingTimer);
+        this.settlingTimer = null;
+      }
+      this.speechSynthesis.cancel();
+      if (this.settlingTimer) {
+        window.clearTimeout(this.settlingTimer);
+        this.settlingTimer = null;
+      }
+      this.transitionState('LISTENING', 'barge_in_interrupted_speech');
+    }
+
     if (
       this.isProcessingTurn ||
       this.masterState === 'PROCESSING' ||
       this.masterState === 'UNDERSTANDING' ||
       this.masterState === 'EXECUTING' ||
-      this.masterState === 'SPEAKING'
+      (!allowInterruptSpeech && this.masterState === 'SPEAKING')
     ) {
       console.warn('[VoiceConversationManager] Ignored overlapping input during active turn.');
       return;
@@ -379,7 +735,7 @@ export class VoiceConversationManager {
     this.isProcessingTurn = true;
     this.transitionState('PROCESSING', 'farmer_input_received');
     this.audioManager.setMicrophoneEnabled(false);
-    this.speechRecognition.pauseRecognition('processing_turn');
+    this.pauseAllSpeechEngines('processing_turn');
     this.callbacks.onTranscriptUpdate('', '');
 
     try {
@@ -396,12 +752,10 @@ export class VoiceConversationManager {
   ): void {
     const conn = connectivityService.getState();
 
-    // Mute hardware mic and abort STT BEFORE speaking
     this.audioManager.setMicrophoneEnabled(false);
-    this.speechRecognition.pauseRecognition('assistant_about_to_speak');
+    this.pauseAllSpeechEngines('assistant_about_to_speak');
     this.speechRecognition.registerAssistantResponse(text);
 
-    // Pre-emptively enter EXECUTING so UI doesn't stay stuck on UNDERSTANDING
     if (this.masterState === 'UNDERSTANDING' || this.masterState === 'EXECUTING') {
       this.transitionState('EXECUTING', 'preparing_tts_response');
     }
@@ -409,7 +763,6 @@ export class VoiceConversationManager {
     this.speechSynthesis.speak(text, this.currentLanguage, {
       isOnline: conn.isOnline,
       onStart: () => {
-        // Only transition to SPEAKING when actual audio playback has begun
         this.transitionState('SPEAKING', 'real_tts_playback_started');
         this.audioManager.setMicrophoneEnabled(false);
       },
@@ -420,15 +773,18 @@ export class VoiceConversationManager {
           this.settlingTimer = null;
         }
         this.settlingTimer = window.setTimeout(() => {
-          if (!this.isSessionActive) return;
-          if (!this.isMuted) {
+          if (!this.isSessionActive || this.isProcessingTurn) return;
+          const postSpeechTarget =
+            this.activeEngineId === 'offline_whisper' || connectivityService.getState().isOnline
+              ? nextListeningState
+              : 'OFFLINE';
+
+          if (!this.isMuted && postSpeechTarget !== 'OFFLINE') {
             this.audioManager.setMicrophoneEnabled(true);
-            this.transitionState(nextListeningState, 'audio_settled_auto_resume');
-            if (this.speechRecognition.isSupported() && connectivityService.getState().isOnline) {
-              this.speechRecognition.resumeRecognition('audio_settled');
-            }
+            this.transitionState(postSpeechTarget, 'audio_settled_auto_resume');
+            this.resumeActiveSpeechEngine('audio_settled');
           } else {
-            this.transitionState(nextListeningState, 'audio_settled_staying_muted');
+            this.transitionState(postSpeechTarget, 'audio_settled_staying_muted');
           }
         }, 420);
       },
@@ -437,17 +793,16 @@ export class VoiceConversationManager {
           window.clearTimeout(this.settlingTimer);
           this.settlingTimer = null;
         }
-        const targetNext = connectivityService.getState().isOnline ? nextListeningState : 'OFFLINE';
+        const canListenNow = this.activeEngineId === 'offline_whisper' || connectivityService.getState().isOnline;
+        const targetNext = canListenNow ? nextListeningState : 'OFFLINE';
         if (this.isSessionActive) {
           this.transitionState('INTERRUPTED', 'tts_interrupted');
-          setTimeout(() => {
-            if (!this.isSessionActive) return;
+          this.settlingTimer = window.setTimeout(() => {
+            if (!this.isSessionActive || this.isProcessingTurn || this.masterState === 'SPEAKING') return;
             if (!this.isMuted && targetNext !== 'OFFLINE') {
               this.audioManager.setMicrophoneEnabled(true);
               this.transitionState(targetNext, 'interrupted_then_resumed');
-              if (this.speechRecognition.isSupported() && connectivityService.getState().isOnline) {
-                this.speechRecognition.resumeRecognition('interrupted');
-              }
+              this.resumeActiveSpeechEngine('interrupted');
             } else {
               this.transitionState(targetNext, 'interrupted_then_settled');
             }
@@ -455,16 +810,14 @@ export class VoiceConversationManager {
         }
       },
       onError: (errMsg) => {
-        // TTS failed — still return cleanly so conversation can continue via text
-        const targetNext = connectivityService.getState().isOnline ? nextListeningState : 'OFFLINE';
+        const canListenNow = this.activeEngineId === 'offline_whisper' || connectivityService.getState().isOnline;
+        const targetNext = canListenNow ? nextListeningState : 'OFFLINE';
         this.patchAudioState({ ttsStatusMessage: errMsg, voiceOutputAvailable: false });
         if (this.isSessionActive) {
           if (targetNext !== 'OFFLINE' && !this.isMuted) {
             this.audioManager.setMicrophoneEnabled(true);
             this.transitionState(targetNext, 'tts_error_fallthrough');
-            if (this.speechRecognition.isSupported() && connectivityService.getState().isOnline) {
-              this.speechRecognition.resumeRecognition('tts_error_fallthrough');
-            }
+            this.resumeActiveSpeechEngine('tts_error_fallthrough');
           } else {
             this.transitionState(targetNext, 'tts_error_offline_fallthrough');
           }
@@ -481,13 +834,13 @@ export class VoiceConversationManager {
     this.patchAudioState({ isSpeechPaused: false });
     const wasSpeaking = this.speechSynthesis.isSpeaking();
     this.speechSynthesis.cancel();
-    // onInterrupted handles transition -> INTERRUPTED -> LISTENING when wasSpeaking was true
     if (!wasSpeaking && this.isSessionActive) {
-      const targetNext = connectivityService.getState().isOnline ? 'LISTENING' : 'OFFLINE';
+      const canListenNow = this.activeEngineId === 'offline_whisper' || connectivityService.getState().isOnline;
+      const targetNext = canListenNow ? 'LISTENING' : 'OFFLINE';
       if (!this.isMuted && targetNext === 'LISTENING') {
         this.audioManager.setMicrophoneEnabled(true);
         this.transitionState('LISTENING', 'manual_stop_speaking');
-        this.speechRecognition.resumeRecognition('manual_stop_speaking');
+        this.resumeActiveSpeechEngine('manual_stop_speaking');
       } else {
         this.transitionState(targetNext, 'manual_stop_speaking_settled');
       }
@@ -510,8 +863,8 @@ export class VoiceConversationManager {
     this.isMuted = !this.isMuted;
     if (this.isMuted) {
       this.audioManager.setMicrophoneEnabled(false);
-      this.speechRecognition.pauseRecognition('user_muted');
-      this.patchAudioState({ isMuted: true, stateLabel: 'muted' });
+      this.pauseAllSpeechEngines('user_muted');
+      this.patchAudioState({ isMuted: true, stateLabel: 'muted', audioBands: undefined });
     } else {
       this.audioManager.setMicrophoneEnabled(true);
       this.patchAudioState({ isMuted: false });
@@ -520,15 +873,12 @@ export class VoiceConversationManager {
         this.masterState === 'WAITING_FOR_CONFIRMATION' ||
         this.masterState === 'WAITING_FOR_CLARIFICATION'
       ) {
-        this.speechRecognition.resumeRecognition('user_unmuted');
+        this.resumeActiveSpeechEngine('user_unmuted');
       }
     }
     return this.isMuted;
   }
 
-  /**
-   * Recover safely from ERROR state without requiring a page refresh.
-   */
   public async recoverFromError(): Promise<void> {
     this.patchAudioState({ errorMessage: null });
     this.speechSynthesis.resetOnlineCircuit();
@@ -550,9 +900,11 @@ export class VoiceConversationManager {
     this.isMuted = false;
     this.audioManager.stop();
     this.speechRecognition.stop();
+    this.onlineAudioEngine.stop();
+    this.offlineWhisperEngine.stop();
     this.speechSynthesis.cancel();
     micLockManager.releaseLock();
-    this.patchAudioState({ micLockConflict: false, audioLevel: 0, speechDetected: false });
+    this.patchAudioState({ micLockConflict: false, audioLevel: 0, audioBands: undefined, speechDetected: false });
     this.transitionState('IDLE', 'session_ended');
   }
 
@@ -561,6 +913,14 @@ export class VoiceConversationManager {
     if (this.micLockUnsub) {
       this.micLockUnsub();
       this.micLockUnsub = null;
+    }
+    if (this.voicesUnsub) {
+      this.voicesUnsub();
+      this.voicesUnsub = null;
+    }
+    if (this.modelUnsub) {
+      this.modelUnsub();
+      this.modelUnsub = null;
     }
     if (this.visibilityHandler && typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.visibilityHandler);

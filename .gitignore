@@ -8,5 +8,7 @@ Thumbs.db
 .vscode/
 .idea/
 server/data/*.json
+public/ort/
 test/bundle.cjs
 test/*Bundle.cjs
+test/*.tmp.cjs

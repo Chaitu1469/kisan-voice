@@ -1,7 +1,11 @@
 import React from 'react';
+import { MasterConversationState, SpeechEngineId } from '../types';
 
 interface LiveVisualizerProps {
   audioLevel: number; // 0 to 100 from real Web Audio API AnalyserNode
+  audioBands?: number[]; // 24 real frequency bins from AnalyserNode
+  masterState?: MasterConversationState;
+  activeSpeechEngine?: SpeechEngineId;
   isListening: boolean;
   isSpeaking: boolean;
   speechDetected: boolean;
@@ -11,35 +15,70 @@ interface LiveVisualizerProps {
 
 export const LiveVisualizer: React.FC<LiveVisualizerProps> = ({
   audioLevel,
+  audioBands,
+  masterState = 'IDLE',
+  activeSpeechEngine = 'browser_web_speech',
   isListening,
   isSpeaking,
   speechDetected,
   isMuted = false,
   voiceInputAvailable = true
 }) => {
-  // Generate 24 visualizer bars strictly reflecting real audio level (no fake listening wave when input unavailable)
+  // Generate 24 visualizer bars strictly reflecting real Web Audio API frequency bins or measured RMS (zero Date.now/random)
   const bars = Array.from({ length: 24 }).map((_, index) => {
+    if (isMuted || !voiceInputAvailable || masterState === 'OFFLINE' || masterState === 'ERROR') {
+      return 8;
+    }
+
+    if (isListening && audioBands && audioBands.length === 24 && audioLevel > 0) {
+      return Math.min(100, Math.max(10, audioBands[index]));
+    }
+
     const distFromCenter = Math.abs(index - 11.5) / 11.5;
     const factor = Math.cos(distFromCenter * (Math.PI / 2.3));
 
-    let heightPercent = 10;
-
-    if (isMuted || !voiceInputAvailable) {
-      heightPercent = 8;
-    } else if (isSpeaking) {
-      heightPercent = Math.round(35 * factor) + 12;
-    } else if (isListening && audioLevel > 0) {
-      const dynamicBoost = audioLevel * 1.2;
-      const jitter = index % 3 === 0 ? 1.15 : 0.85;
-      heightPercent = Math.min(100, Math.max(12, Math.round(dynamicBoost * factor * jitter)));
+    if (isSpeaking) {
+      return Math.round(28 * factor) + 14;
     }
 
-    return heightPercent;
+    if (isListening && audioLevel > 0) {
+      return Math.min(100, Math.max(10, Math.round(audioLevel * 1.15 * factor)));
+    }
+
+    return 10;
   });
 
+  const getVisualStatusText = () => {
+    if (isMuted) return 'Microphone Muted (IDLE)';
+    if (masterState === 'INITIALIZING_AUDIO' || masterState === 'AUDIO_INITIALIZATION') {
+      return 'REQUESTING_PERMISSION — Checking Microphone';
+    }
+    if (masterState === 'OFFLINE') return 'OFFLINE_UNAVAILABLE — Text / Offline Model Mode';
+    if (masterState === 'ERROR' || !voiceInputAvailable) return 'ERROR / Voice Input Unavailable — Use Text Input';
+    if (masterState === 'FINALIZING_TRANSCRIPT') return 'PROCESSING_AUDIO — Finalizing Transcript';
+    if (masterState === 'PROCESSING' || masterState === 'UNDERSTANDING' || masterState === 'EXECUTING') {
+      return 'THINKING — Generating Response';
+    }
+    if (masterState === 'AUDIO_SETTLING' || masterState === 'INTERRUPTED') {
+      return 'STOPPING — Settling Audio Channel';
+    }
+    if (isSpeaking) return 'SPEAKING — Audio Playing';
+    if (speechDetected) return 'TRANSCRIBING — Capturing Real Speech';
+    if (isListening) return 'LISTENING — Speak Naturally';
+    return 'IDLE';
+  };
+
+  const engineBadgeLabel =
+    activeSpeechEngine === 'offline_whisper'
+      ? 'Offline Local Whisper'
+      : activeSpeechEngine === 'online_server_stt'
+      ? 'Server Audio STT'
+      : activeSpeechEngine === 'text_only'
+      ? 'Text Input Mode'
+      : 'Online Browser Speech';
+
   return (
-    <div className="relative flex flex-col items-center justify-center p-6 w-full max-w-md mx-auto">
-      {/* Background glowing aura */}
+    <div className="relative flex flex-col items-center justify-center p-4 sm:p-5 w-full max-w-md mx-auto">
       <div
         className={`absolute inset-0 rounded-full blur-3xl transition-opacity duration-300 pointer-events-none ${
           isSpeaking
@@ -52,8 +91,7 @@ export const LiveVisualizer: React.FC<LiveVisualizerProps> = ({
         }`}
       />
 
-      {/* Visualizer bars container */}
-      <div className="relative z-10 flex items-center justify-center gap-1.5 h-28 w-full px-4">
+      <div className="relative z-10 flex items-center justify-center gap-1.5 h-24 w-full px-4">
         {bars.map((height, i) => (
           <div
             key={i}
@@ -74,8 +112,7 @@ export const LiveVisualizer: React.FC<LiveVisualizerProps> = ({
         ))}
       </div>
 
-      {/* Visual audio pulse ring */}
-      <div className="mt-3 flex items-center gap-2">
+      <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2">
         <span
           className={`h-2.5 w-2.5 rounded-full ${
             isMuted
@@ -89,18 +126,11 @@ export const LiveVisualizer: React.FC<LiveVisualizerProps> = ({
               : 'bg-stone-400'
           }`}
         />
-        <span className="text-xs font-semibold tracking-wide uppercase text-stone-600">
-          {isMuted
-            ? 'Microphone Muted'
-            : !voiceInputAvailable
-            ? 'Voice Input Unavailable — Use Text Input'
-            : isSpeaking
-            ? 'Assistant Speaking (Audio Playing)'
-            : speechDetected
-            ? 'Speech Detected — Capturing'
-            : isListening
-            ? 'Ready — Speak Naturally'
-            : 'Idle'}
+        <span className="text-[11px] font-semibold tracking-wide uppercase text-stone-600">
+          {getVisualStatusText()}
+        </span>
+        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900">
+          {engineBadgeLabel}
         </span>
       </div>
     </div>

@@ -434,6 +434,9 @@ export const LiveConversation: React.FC<LiveConversationProps> = ({
             <div className="max-w-xl mx-auto flex flex-col items-center gap-2.5">
               <LiveVisualizer
                 audioLevel={audioState.audioLevel}
+                audioBands={audioState.audioBands}
+                masterState={audioState.masterState}
+                activeSpeechEngine={audioState.activeSpeechEngine}
                 isListening={audioState.isListening}
                 isSpeaking={audioState.isSpeaking}
                 speechDetected={audioState.speechDetected}

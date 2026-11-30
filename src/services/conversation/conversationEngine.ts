@@ -37,6 +37,7 @@ export interface ProcessedResponse {
   intent?: ConversationIntent;
   expectsConfirmation?: boolean;
   expectsClarification?: boolean;
+  voiceAction?: 'stop_speaking' | 'slower' | 'faster';
 }
 
 export class ConversationEngine {
@@ -407,30 +408,60 @@ export class ConversationEngine {
       return this.finalizeIntent(explicitCommandResponse);
     }
 
-    // Explicit Crop Switching ("Switch to paddy crop", "Change crop to cotton")
-    if (
+    // Explicit Crop Switching / General Crop Problem Statement
+    const isCropSwitchPhrase =
       textLower.includes('switch to') ||
       textLower.includes('change crop to') ||
       textLower.includes('change my crop to') ||
       textLower.includes('now growing') ||
-      textLower.includes('switched to')
-    ) {
+      textLower.includes('switched to') ||
+      textLower.includes('ask about') ||
+      textLower.includes('talk about') ||
+      textLower.includes('problem with my');
+
+    if (isCropSwitchPhrase) {
       const prevCrop = this.context.activeCrop;
       this.detectCrop(textLower);
-      if (this.context.activeCrop && this.context.activeCrop !== prevCrop) {
+      if (this.context.activeCrop) {
         const crop = this.context.activeCrop;
-        this.context.pendingClarification = null;
-        this.context.detectedProblem = null;
-        this.context.questionsAsked = [];
-        this.context.symptomsConfirmed = [];
-        this.ctxManager.lastTopicCrop = crop;
-        const msg = this.getLocalizedText({
-          en: `Switched your active crop context to ${crop}. How can I help with your ${crop.toLowerCase()} crop?`,
-          te: `మీ ప్రస్తుత పంటను ${crop} కు మార్చాను. మీ ${crop} పంట గురించి ఏం సహాయం చేయమంటారు?`,
-          hi: `आपकी सक्रिय फसल अब ${crop} पर बदल दी गई है। अपनी ${crop} फसल के बारे में क्या मदद चाहिए?`
-        });
-        this.addAssistantTurn(msg);
-        return this.finalizeIntent({ responseText: msg, isDiagnosticComplete: true, intent: 'agricultural' });
+        const isProblemStatementOnly =
+          textLower.includes('problem with') &&
+          !textLower.includes('yellow') &&
+          !textLower.includes('spot') &&
+          !textLower.includes('curl') &&
+          !textLower.includes('wilt') &&
+          !textLower.includes('worm') &&
+          !textLower.includes('pest');
+
+        if (isProblemStatementOnly) {
+          this.context.pendingClarification = null;
+          this.context.detectedProblem = null;
+          this.context.questionsAsked = [];
+          this.context.symptomsConfirmed = [];
+          this.ctxManager.lastTopicCrop = crop;
+          const msg = this.getLocalizedText({
+            en: `Certainly — let's check your ${crop.toLowerCase()} crop. What symptoms are you noticing on the leaves, stems, or growth?`,
+            te: `తప్పకుండా — మీ ${crop} పంటను పరిశీలిద్దాం. ఆకులు, కాండం లేదా పెరుగుదలలో ఏ లక్షణాలు కనిపిస్తున్నాయి?`,
+            hi: `बिल्कुल — आइए आपकी ${crop} फसल की जांच करें। पत्तियों, तने या वृद्धि में कौन से लक्षण दिख रहे हैं?`
+          });
+          this.addAssistantTurn(msg);
+          return this.finalizeIntent({ responseText: msg, isDiagnosticComplete: false, intent: 'agricultural' });
+        }
+
+        if (this.context.activeCrop !== prevCrop || textLower.includes('ask about') || textLower.includes('talk about') || textLower.includes('switch to')) {
+          this.context.pendingClarification = null;
+          this.context.detectedProblem = null;
+          this.context.questionsAsked = [];
+          this.context.symptomsConfirmed = [];
+          this.ctxManager.lastTopicCrop = crop;
+          const msg = this.getLocalizedText({
+            en: `Certainly. Switched your active crop context to ${crop}. How can I help with your ${crop.toLowerCase()} crop?`,
+            te: `తప్పకుండా. మీ ప్రస్తుత పంటను ${crop} కు మార్చాను. మీ ${crop} పంట గురించి ఏం సహాయం చేయమంటారు?`,
+            hi: `बिल्कुल। आपकी सक्रिय फसल अब ${crop} पर बदल दी गई है। अपनी ${crop} फसल के बारे में क्या मदद चाहिए?`
+          });
+          this.addAssistantTurn(msg);
+          return this.finalizeIntent({ responseText: msg, isDiagnosticComplete: true, intent: 'agricultural' });
+        }
       }
     }
 
@@ -573,7 +604,11 @@ export class ConversationEngine {
       textLower.includes('how are you') ||
       textLower.includes('capital of india') ||
       textLower.includes('how much money') ||
-      textLower.includes('total expense')
+      textLower.includes('total expense') ||
+      textLower.includes('speak slower') ||
+      textLower.includes('speak faster') ||
+      textLower.includes('stop speaking') ||
+      textLower.includes('ask about')
     );
   }
 
@@ -590,6 +625,47 @@ export class ConversationEngine {
   }
 
   private checkConversationControlAndMeta(textLower: string, rawText: string): ProcessedResponse | null {
+    // 0. Voice Playback Speed & Stop Controls
+    if (
+      textLower.includes('speak slower') ||
+      textLower.includes('talk slower') ||
+      textLower.includes('slow down') ||
+      textLower.includes('slower please')
+    ) {
+      const msg = this.getLocalizedText({
+        en: 'Okay, I will speak a bit slower from now on.',
+        te: 'సరే, ఇక నుండి కొంచెం నెమ్మదిగా మాట్లాడతాను.',
+        hi: 'ठीक है, अब से मैं थोड़ा धीरे बोलूँगा।'
+      });
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: true, intent: 'greeting', voiceAction: 'slower' };
+    }
+
+    if (textLower.includes('speak faster') || textLower.includes('talk faster')) {
+      const msg = this.getLocalizedText({
+        en: 'Okay, I will speak a little faster now.',
+        te: 'సరే, ఇక నుండి కొంచెం వేగంగా మాట్లాడతాను.',
+        hi: 'ठीक है, अब मैं थोड़ा तेज़ बोलूँगा।'
+      });
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: true, intent: 'greeting', voiceAction: 'faster' };
+    }
+
+    if (
+      textLower.includes('stop speaking') ||
+      textLower.includes('stop talking') ||
+      textLower.trim() === 'quiet' ||
+      textLower.trim() === 'be quiet'
+    ) {
+      const msg = this.getLocalizedText({
+        en: 'Stopped speaking. I am listening whenever you are ready.',
+        te: 'మాట్లాడటం ఆపేశాను. మీరు సిద్ధంగా ఉన్నప్పుడు చెప్పండి.',
+        hi: 'बोलना बंद कर दिया है। जब आप तैयार हों तब बोलें।'
+      });
+      this.addAssistantTurn(msg);
+      return { responseText: msg, isDiagnosticComplete: true, intent: 'greeting', voiceAction: 'stop_speaking' };
+    }
+
     // 1. Repeat previous assistant answer
     if (
       textLower.includes('repeat') ||
@@ -3150,11 +3226,19 @@ export class ConversationEngine {
       return { responseText, isDiagnosticComplete: true, intent: 'farm_record_correction' };
     }
 
+    const hasNumericCorrectionCue =
+      /\d+|rupee|rs|₹|kg|kilogram|gram|litre|liter|bag|half|quarter/i.test(textLower);
+    const isTopicSwitchPhrase =
+      textLower.includes('ask about') ||
+      textLower.includes('talk about') ||
+      textLower.includes('switch to') ||
+      textLower.includes('change crop');
+
     const isCorrection =
-      textLower.includes('actually') ||
-      textLower.includes('i meant') ||
-      ((textLower.includes('no') || textLower.includes('not') || rawText.includes('కాదు') || rawText.includes('లేదు') || rawText.includes('नहीं')) &&
-        (textLower.includes('said') || textLower.includes('meant') || textLower.includes('change') || rawText.includes('అన్నాను') || rawText.includes('చెప్పాను') || rawText.includes('कहा था')));
+      !isTopicSwitchPhrase &&
+      ((hasNumericCorrectionCue && (textLower.includes('actually') || textLower.includes('i meant'))) ||
+        ((textLower.includes('no') || textLower.includes('not') || rawText.includes('కాదు') || rawText.includes('లేదు') || rawText.includes('नहीं')) &&
+          (textLower.includes('said') || textLower.includes('meant') || textLower.includes('change') || rawText.includes('అన్నాను') || rawText.includes('చెప్పాను') || rawText.includes('कहा था'))));
 
     if (!isCorrection) return null;
 

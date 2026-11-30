@@ -187,6 +187,75 @@ app.get('/api/ai/status', (_req, res) => {
   });
 });
 
+// Speech-to-Text Provider Status & Cache Version Routes (Never fabricates transcripts)
+app.get('/api/stt/status', (_req, res) => {
+  const sttKey = (process.env.STT_PROVIDER_API_KEY || process.env.OPENAI_API_KEY || '').trim();
+  res.json({
+    serverSttConfigured: Boolean(sttKey),
+    serverProvider: sttKey ? 'whisper-compatible' : null,
+    localClientModelSupported: true,
+    localModelCatalog: ['Xenova/whisper-tiny', 'Xenova/whisper-base'],
+    localServerModelAvailable: false,
+    browserWebSpeechNote: 'Online browser SpeechRecognition/webkitSpeechRecognition supported where provided by Chrome/Edge.',
+    statusLabel: sttKey ? 'Server Whisper STT Configured' : 'KEY NOT SET — Browser Web Speech / Opt-in Client Whisper'
+  });
+});
+
+app.get('/api/version', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    service: 'kisan-voice',
+    version: '2.0.0',
+    expectedCacheVersion: 'kisan-voice-v5',
+    modelCacheVersion: 'kisan-voice-asr-models-v1',
+    timestamp: new Date().toISOString()
+  });
+});
+
+app.post('/api/transcribe', async (req, res) => {
+  const sttKey = (process.env.STT_PROVIDER_API_KEY || process.env.OPENAI_API_KEY || '').trim();
+  if (!sttKey) {
+    return res.status(503).json({
+      available: false,
+      reason: 'KEY_NOT_SET',
+      message: 'Server transcription provider key is not configured. Using browser SpeechRecognition, opt-in local Whisper, or text input.'
+    });
+  }
+
+  const audioBase64 = (req.body?.audioBase64 || '').toString().trim();
+  const mimeType = (req.body?.mimeType || 'audio/webm').toString().trim();
+  const language = (req.body?.language || 'en').toString().trim();
+  if (!audioBase64) {
+    return res.status(400).json({ error: 'audioBase64 is required for server transcription' });
+  }
+
+  try {
+    const audioBuffer = Buffer.from(audioBase64, 'base64');
+    if (audioBuffer.length < 128) {
+      return res.status(400).json({ error: 'Recorded audio payload is empty or too short' });
+    }
+    const ext = mimeType.includes('mp4') ? 'm4a' : mimeType.includes('ogg') ? 'ogg' : 'webm';
+    const form = new FormData();
+    form.append('file', new Blob([audioBuffer], { type: mimeType }), `speech.${ext}`);
+    form.append('model', process.env.OPENAI_STT_MODEL || 'whisper-1');
+    if (language) form.append('language', language);
+
+    const baseUrl = (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '');
+    const resp = await fetch(`${baseUrl}/audio/transcriptions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${sttKey}` },
+      body: form
+    });
+    if (!resp.ok) {
+      return res.status(502).json({ available: false, reason: 'PROVIDER_ERROR', status: resp.status });
+    }
+    const data = await resp.json();
+    return res.json({ available: true, transcript: (data?.text || '').trim() });
+  } catch (err) {
+    return res.status(503).json({ available: false, reason: 'NETWORK_UNREACHABLE', message: err?.message || 'Transcription failed' });
+  }
+});
+
 app.post('/api/chat', async (req, res) => {
   const aiCfg = getAiProviderConfig();
   if (!aiCfg) {
@@ -1181,14 +1250,40 @@ app.post('/api/sync', (req, res) => {
 // ---------------------------------------------------------------------
 
 const distPath = path.join(__dirname, '../dist');
-app.use(express.static(distPath));
+app.use(
+  express.static(distPath, {
+    setHeaders: (res, filePath) => {
+      if (filePath.endsWith('.mjs')) {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      } else if (filePath.endsWith('.wasm')) {
+        res.setHeader('Content-Type', 'application/wasm');
+      }
+      if (filePath.endsWith('.html') || filePath.endsWith('sw.js')) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      } else if (filePath.includes(`${path.sep}assets${path.sep}`) || filePath.includes(`${path.sep}ort${path.sep}`)) {
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      }
+    }
+  })
+);
 
-// Fallback to index.html for SPA routing
+// Fallback to index.html for SPA routing (NEVER serve index.html for missing JS/MJS/WASM/CSS assets)
 app.get('*', (req, res) => {
   if (req.path.startsWith('/api')) {
     return res.status(404).json({ error: 'Endpoint not found' });
   }
+  if (req.path.startsWith('/_vercel')) {
+    return res.status(204).end();
+  }
+  if (
+    req.path.startsWith('/assets/') ||
+    req.path.startsWith('/ort/') ||
+    /\.(js|mjs|wasm|css|map|json|svg|png|ico)$/i.test(req.path)
+  ) {
+    return res.status(404).type('text/plain').send('Static asset not found');
+  }
   const indexPath = path.join(distPath, 'index.html');
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
   res.sendFile(indexPath, (err) => {
     if (err) {
       res.send(`

@@ -79,10 +79,11 @@ NODE_ENV=development
 HOST=0.0.0.0
 PORT=5000
 
-# Optional External AI Provider (/api/chat) — optional, falls back cleanly when unset
+# Optional External AI & STT Providers — optional, zero-key defaults work without them
 GEMINI_API_KEY=
 OPENAI_API_KEY=
 AI_PROVIDER_API_KEY=
+STT_PROVIDER_API_KEY=
 
 # Optional External TTS Provider (Browser SpeechSynthesis works with no key)
 VOICERSS_API_KEY=
@@ -95,11 +96,26 @@ Never commit `.env` or personal credentials. All secrets are excluded by `.gitig
 
 ---
 
-## 7. Voice Input, Spoken Output & Language Support
+## 7. Unified Online + Offline Voice Architecture, Models & Language Support
 
-- **Default Language**: **English (`en-IN`)** on first launch; language changes persist locally in `localStorage` and IndexedDB settings.
-- **Speech Input (ASR)**: Uses browser `SpeechRecognition` / `webkitSpeechRecognition` (supported in Chrome/Edge). When offline or unsupported, an honest banner guides the farmer to typed text input.
-- **Speech Output (TTS)**: Uses browser `window.speechSynthesis` as the zero-key default for English, with optional fallback to `/api/tts` for Indic languages (`te`, `hi`, etc.) when online. If external keys are absent, `Settings` clearly displays `KEY NOT SET` without breaking voice playback.
+- **Default Language**: **English (`en-IN`)** on first launch, with manual selection for **Telugu (`te-IN`)** and **Hindi (`hi-IN`)**; persisted locally in `localStorage` and IndexedDB settings.
+- **Online Speech Input Architecture (`BrowserSpeechEngine` + `OnlineAudioTranscriptionEngine`)**:
+  - Defaults cleanly to zero-key browser `SpeechRecognition` / `webkitSpeechRecognition` (supported in Chrome and Microsoft Edge) with Android Chrome cumulative `isFinal` deduplication, abort/resume race safety, and `onend` turn flushing.
+  - Optional server-side audio transcription (`MediaRecorder` -> `POST /api/transcribe`) is supported when `STT_PROVIDER_API_KEY` or `OPENAI_API_KEY` is configured; when unset it reports `KEY_NOT_SET` honestly.
+- **Offline Speech Input Architecture (`OfflineWhisperEngine` + Web Worker)**:
+  - Runs local multilingual Whisper ONNX quantization inside a dedicated Web Worker (`src/workers/whisperWorker.ts`) backed by locally bundled ONNX Runtime Web WASM (`/ort/`, copied during build so airplane mode needs zero CDN calls) and persistent Cache Storage (`kisan-voice-asr-models-v1`).
+  - **Opt-In Model Choices** (open **Settings → Offline Speech Recognition Models**; nothing downloads silently):
+    - `Xenova/whisper-tiny` (~41 MB q8 download, ~220 MB RAM): recommended for Android & lower-RAM devices; good English accuracy, limited accuracy on complex Telugu sentences.
+    - `Xenova/whisper-base` (~76 MB q8 download, ~380 MB RAM): better multilingual coverage for English, Hindi, and Telugu on devices with >= 3 GB RAM.
+  - Note: Local Whisper runs chunked segment transcription on VAD-bounded 16kHz PCM audio buffers inside the Web Worker (not unverified word-by-word infinite streaming).
+- **Online & Offline Speech Output (TTS)**:
+  - Zero-key browser `window.speechSynthesis` handles English offline/online (plus local OS voices for `te`/`hi` where installed), with clause sub-splitting (`<= 165` chars), Chrome >14s pause/resume keepalive, `3.5s` start watchdog, adjustable speed (`Speak slower` / `Speak faster`), and `Stop speaking`.
+  - When online, `/api/tts` supports `en`, `te`, and `hi` playback (`VOICERSS_API_KEY` optional; zero-key fallback active). When offline without a local matching OS voice, Kisan Voice honestly reports voice output unavailable instead of calling the network.
+- **Supported Browsers & Devices**:
+  - **Desktop Chrome & Microsoft Edge**: Full Web Speech online + `getUserMedia` + optional Whisper WASM offline + DevTools/Hardware Diagnostics verified.
+  - **Firefox**: Lacks `SpeechRecognition`; uses server STT (if key set), opt-in client Whisper WASM, or built-in text command bar.
+  - **Android Chrome / Edge**: Supported with single-capture probe + audio focus protection (requires physical handset testing before field rollout); HTTPS or `localhost` is required for mobile microphone capture.
+  - **iOS Safari**: Not claimed/tested; falls back cleanly to typed text when speech APIs are restricted.
 
 ---
 
@@ -124,6 +140,9 @@ When internet is disconnected:
 | `GET /api/storage/status` | Storage persistence mode (`local_json_file` vs Vercel ephemeral `/tmp`) |
 | `GET /api/ai/status` | Optional external AI provider key configuration status (`KEY SET` / `KEY NOT SET`) |
 | `POST /api/chat` | Optional external AI provider conversation endpoint (returns HTTP 503 `KEY_NOT_SET` when unconfigured) |
+| `GET /api/stt/status` | Speech-to-text capabilities & opt-in local Whisper catalog status |
+| `POST /api/transcribe` | Optional recorded-audio transcription endpoint (`503 KEY_NOT_SET` when key unconfigured) |
+| `GET /api/version` | Application & Service Worker cache version metadata |
 | `GET /api/tts/status` | Online TTS provider & circuit-breaker health (`KEY NOT SET` when unconfigured) |
 | `GET /api/tts` | Optional server-side TTS synthesis (`?text=...&lang=en\|te\|hi...`) |
 | `GET /api/advisories` | Curated ICAR/ANGRAU crop advisories |
@@ -174,7 +193,10 @@ And unit/scenario suites (bundled via `esbuild`):
 - `test/halfDuplexTurn.test.js`
 - `test/voiceStateAndOfflineSync.test.js`
 - `test/hackathonAuditSuite.test.js`
+- `test/realVoiceEngineAndCache.test.js`
 - `test/masterDeployAndVoiceCheck.mjs`
+- `test/browserRealCapabilities.mjs`
+- `test/offlineWhisperAirplaneE2E.mjs`
 
 See [`TESTING.md`](./TESTING.md) for the detailed test report and known limitations.
 

@@ -195,15 +195,18 @@ export class ConnectivityService {
   }
 
   public getState(): ConnectivityState {
-    const isOnlineNow = this.isSimulatedOffline ? false : !!this.isOnline;
+    const browserExplicitOffline =
+      typeof navigator !== 'undefined' && navigator.onLine === false;
+    const isOnlineNow =
+      this.isSimulatedOffline || browserExplicitOffline ? false : !!this.isOnline;
     return {
-      status: this.isSimulatedOffline ? 'offline' : this.status,
+      status: this.isSimulatedOffline || browserExplicitOffline ? 'offline' : this.status,
       isOnline: isOnlineNow,
       isChecking: this.isChecking,
       lastChecked: this.lastChecked,
-      apiServerReachable: this.isSimulatedOffline ? false : this.apiServerReachable,
-      internetReachable: this.isSimulatedOffline ? false : this.internetReachable,
-      statusLabel: this.getStatusLabel()
+      apiServerReachable: isOnlineNow ? this.apiServerReachable : false,
+      internetReachable: isOnlineNow ? this.internetReachable : false,
+      statusLabel: browserExplicitOffline && !this.isSimulatedOffline ? 'Offline' : this.getStatusLabel()
     };
   }
 

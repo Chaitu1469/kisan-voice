@@ -1,17 +1,24 @@
 // Kisan Voice Offline-First PWA Service Worker
-const CACHE_NAME = 'kisan-voice-v2';
+// Separates app shell cache (kisan-voice-v5) from persistent offline Whisper model cache (kisan-voice-asr-models-v1)
+const CACHE_NAME = 'kisan-voice-v5';
+const MODEL_CACHE_NAME = 'kisan-voice-asr-models-v1';
+
 const APP_SHELL_ASSETS = [
-  '/',
-  '/index.html',
   '/manifest.json',
-  '/favicon.svg'
+  '/favicon.svg',
+  '/ort/ort-wasm-simd-threaded.asyncify.mjs',
+  '/ort/ort-wasm-simd-threaded.asyncify.wasm',
+  '/ort/ort-wasm-simd-threaded.jsep.mjs',
+  '/ort/ort-wasm-simd-threaded.jsep.wasm',
+  '/ort/ort-wasm-simd-threaded.mjs',
+  '/ort/ort-wasm-simd-threaded.wasm'
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
       return cache.addAll(APP_SHELL_ASSETS).catch((err) => {
-        console.warn('[SW] App shell cache notice:', err);
+        console.warn('[SW] App shell pre-cache notice:', err);
       });
     })
   );
@@ -21,12 +28,24 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) => {
+      // Delete ONLY stale app-shell caches (`kisan-voice-v*`); NEVER delete persistent Whisper model cache or IndexedDB!
       return Promise.all(
-        keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))
+        keys
+          .filter((key) => /^kisan-voice-v\d+$/.test(key) && key !== CACHE_NAME && key !== MODEL_CACHE_NAME)
+          .map((key) => caches.delete(key))
       );
     })
   );
   self.clients.claim();
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data?.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+  if (event.data?.type === 'GET_SW_VERSION') {
+    event.ports?.[0]?.postMessage({ cacheVersion: CACHE_NAME, modelCacheVersion: MODEL_CACHE_NAME });
+  }
 });
 
 self.addEventListener('fetch', (event) => {
@@ -34,39 +53,67 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(event.request.url);
 
-  // Never serve fake success for live API calls when offline
+  // Never serve stale or fake responses for live API calls
   if (url.pathname.startsWith('/api/')) {
     event.respondWith(
-      fetch(event.request).catch(() => {
+      fetch(event.request, { cache: 'no-store' }).catch(() => {
         return new Response(
           JSON.stringify({
             offline: true,
             available: false,
-            error: 'Offline mode active. Live server API unavailable; using local IndexedDB storage.'
+            error: 'Offline mode active. Live server API unavailable; using local IndexedDB / offline resources.'
           }),
-          { status: 503, headers: { 'Content-Type': 'application/json' } }
+          { status: 503, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
         );
       })
     );
     return;
   }
 
-  // Only cache same-origin static application shell assets (JS/CSS/HTML/SVG)
-  if (url.origin === self.location.origin) {
-    event.respondWith(
-      caches.match(event.request).then((cachedResponse) => {
-        const networkFetch = fetch(event.request)
-          .then((response) => {
-            if (response && response.status === 200 && response.type === 'basic') {
-              const clone = response.clone();
-              caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-            }
-            return response;
-          })
-          .catch(() => cachedResponse);
+  if (url.origin !== self.location.origin) return;
 
-        return cachedResponse || networkFetch.then((res) => res || caches.match('/index.html'));
-      })
+  // Network-first for HTML navigation & SW script so deployments never serve mismatched bundles
+  if (
+    event.request.mode === 'navigate' ||
+    url.pathname === '/' ||
+    url.pathname === '/index.html' ||
+    url.pathname === '/sw.js'
+  ) {
+    event.respondWith(
+      fetch(event.request, { cache: 'no-cache' })
+        .then((response) => {
+          if (response && response.status === 200 && response.type === 'basic' && url.pathname !== '/sw.js') {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', clone));
+          }
+          return response;
+        })
+        .catch(() => caches.match('/index.html'))
     );
+    return;
   }
+
+  // Cache-first for hashed Vite assets (/assets/*), local ORT WASM runtimes (/ort/*), and icons
+  event.respondWith(
+    caches.match(event.request).then((cachedResponse) => {
+      if (cachedResponse) {
+        const cachedCt = cachedResponse.headers.get('content-type') || '';
+        const isScriptOrWasm = /\.(js|mjs|wasm)$/i.test(url.pathname);
+        if (!isScriptOrWasm || !cachedCt.includes('text/html')) {
+          return cachedResponse;
+        }
+      }
+      return fetch(event.request).then((response) => {
+        if (response && response.status === 200 && response.type === 'basic') {
+          const ct = response.headers.get('content-type') || '';
+          const isScriptOrWasm = /\.(js|mjs|wasm|css)$/i.test(url.pathname);
+          if (!isScriptOrWasm || !ct.includes('text/html')) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+          }
+        }
+        return response;
+      });
+    })
+  );
 });
